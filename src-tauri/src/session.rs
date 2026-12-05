@@ -98,7 +98,7 @@ impl Runtime{
    Job::Prepare{install}=>{
     let mut last=Instant::now()-Duration::from_millis(120);
     let result=(||{if install{models::install(&root,|bytes,total,label|{if bytes==total||last.elapsed()>=Duration::from_millis(100){last=Instant::now();self.update(|i|{i.snapshot.bytes=bytes;i.snapshot.total=total;i.snapshot.model=label.into()})}})?}else if !models::installed(&root){return Ok(None)}
-     Engine::load(&root).map(Some)})();
+     let engine=Engine::load(&root)?;normalization::basic("warm up",&[])?;Ok(Some(engine))})();
     match result{Ok(e)=>{engine=e;self.update(|i|{i.snapshot.engine=if engine.is_some(){"ready"}else{"missing"}.into();i.snapshot.error.clear()})},Err(e)=>self.update(|i|{i.snapshot.engine="failed".into();i.snapshot.error=e})}
    },
    Job::Record{id,dir,done,capture_result,publication,purpose}=>{
@@ -115,8 +115,13 @@ impl Runtime{
      self.store.raw(&id,&raw,samples)?;
      capture_status?;
      self.update_session(&id,|i|{i.snapshot.phase="normalizing".into();i.snapshot.partial=raw.clone()});
-     let basic=normalization::basic(&raw,&self.store.dictionary()?)?;
-     let clean=e.cleanup(&basic)?;let final_text=normalization::inspect(&basic,&clean)?;
+     // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
+     let clean=e.cleanup(&raw)?;
+     if clean.trim().is_empty(){
+      if !normalization::filler_only(&raw){return Err("S1-mini returned empty text for substantive speech; original retained".into())}
+      self.store.finish_empty(&id)?;self.update_session(&id,|i|i.snapshot.insertion="no_speech".into());return Ok(String::new())
+     }
+     let final_text=normalization::format(&normalization::basic(&clean,&self.store.dictionary()?)?);
      self.store.final_text(&id,&final_text)?;
      self.update_session(&id,|i|{i.snapshot.phase="inserting".into();i.snapshot.final_text=final_text.clone()});
      let outcome=match purpose{

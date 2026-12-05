@@ -69,13 +69,13 @@ impl Cleaner{
   let deadline=Instant::now()+Duration::from_secs(180);
   let parts=crate::normalization::cleanup_groups(input)?;
   let mut cleaned=Vec::with_capacity(parts.len());
-  for part in parts{if Instant::now()>=deadline{return Err("Cleanup deadline exceeded; original retained".into())}let text=self.cleanup_group(part,deadline)?;cleaned.push(crate::normalization::inspect(part,&text)?);}
+  for part in parts{if Instant::now()>=deadline{return Err("Cleanup deadline exceeded; original retained".into())}let text=self.cleanup_group(part,deadline)?;let checked=crate::normalization::inspect_s1(part,&text)?;if !checked.is_empty(){cleaned.push(checked)}}
   Ok(cleaned.join("\n\n"))
  }
  fn cleanup_group(&self,input:&str,deadline:Instant)->R<String>{
   let prompt=format!("<|im_start|>system\nYou are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.<|im_end|>\n<|im_start|>user\n[Styling: semi-formal] [Structure: prose] [Context: general]\n{input}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
   if input.contains("<|im_")||input.contains("<think>"){return Err("Transcript contains reserved model control tokens".into())}
-  let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),true,true);
+  let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),false,true);
   if tokens.is_empty()||tokens.len()>3000{return Err("Dictation exceeds current cleanup context; raw text retained".into())}
   let mut ctx=self.model.new_context(&self.backend,LlamaContextParams::default().with_n_ctx(NonZeroU32::new(4096)).with_n_batch(4096).with_n_threads(4).with_n_threads_batch(4)).map_err(err)?;
   let mut batch=LlamaBatch::new(4096,1);
@@ -83,6 +83,7 @@ impl Cleaner{
   ctx.decode(&mut batch).map_err(err)?;let mut sampler=LlamaSampler::greedy();let mut bytes=Vec::new();let start=Instant::now();
   const MAX_OUTPUT_TOKENS:usize=800;
   let input_tokens=vocab.tokenize(input.as_bytes(),false,false).len();
+  if input_tokens>590{return Err("S1-mini input exceeds bounded token budget; original retained".into())}
   let limit=(4096-tokens.len()).min(MAX_OUTPUT_TOKENS).min((input_tokens*13).div_ceil(10)+32);
   for i in 0..limit{
    if start.elapsed()>Duration::from_secs(90)||Instant::now()>=deadline{return Err("S1 cleanup deadline exceeded".into())}
