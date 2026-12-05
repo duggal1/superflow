@@ -35,14 +35,16 @@ try{
  await integrated.addInitScript(()=>{
   let snapshot={seq:1,phase:'idle',engine:'missing',error:'',level:0,partial:'',final_text:'',insertion:'',bytes:0,total:0,model:''};
   const handlers=new Map();let ready=false,shortcut=false,practice=false,sound=true;
-  const permissions={microphone:'granted',accessibility:'granted',inputMonitoring:'granted'};
+  const permissions={microphone:'denied',accessibility:'notGranted',inputMonitoring:'inconsistent'};
   const rows=[],dictionary=[];
   const send=(name,payload)=>handlers.get(name)?.({payload});
   const update=(values)=>{snapshot={...snapshot,...values,seq:snapshot.seq+1};send('runtime',snapshot)};
-  window.__test={update,send,rows,shortcut(){shortcut=true;send('shortcut-verified',true)}};
+  window.__test={update,send,rows,permissions,shortcut(){shortcut=true;send('shortcut-verified',true)}};
   window.__TAURI__={event:{listen:async(name,handler)=>{handlers.set(name,handler);return ()=>handlers.delete(name)}},core:{invoke:async(name,args={})=>{
    switch(name){
-    case 'permission_status':return permissions;
+    case 'permission_status':return {...permissions};
+    case 'request_permission':return;
+    case 'repair_shortcut':return;
     case 'snapshot':return snapshot;
     case 'setup_complete':return ready;
     case 'sound_enabled':return sound;
@@ -66,6 +68,13 @@ try{
  });
  await integrated.goto('http://127.0.0.1:'+server.address().port);
  await integrated.getByRole('button',{name:'Get started'}).click();
+ await integrated.waitForFunction(()=>document.querySelector('[data-permission=microphone]')?.dataset.state==='denied');
+ assert.equal(await integrated.getByRole('button',{name:'Continue'}).isDisabled(),true);
+ assert.equal(await integrated.locator('[data-state=inconsistent]').count(),1);
+ await integrated.getByRole('button',{name:'Settings Microphone'}).click();
+ await integrated.evaluate(()=>{Object.assign(window.__test.permissions,{microphone:'granted',accessibility:'granted',inputMonitoring:'granted'});window.dispatchEvent(new Event('focus'))});
+ await integrated.waitForFunction(()=>document.querySelectorAll('[data-state=granted]').length===3);
+ await integrated.screenshot({path:'permissions.png'});
  await integrated.getByRole('button',{name:'Continue'}).click();
  await integrated.getByRole('button',{name:'Download models'}).click();
  await integrated.waitForFunction(()=>document.querySelector('#transfer-fill')?.style.getPropertyValue('--progress')==='0.5');

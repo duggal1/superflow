@@ -102,3 +102,20 @@ button:active:not(:disabled){transition-duration:90ms;transform:scale(.98)}
 @keyframes surface-enter{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-transparency:reduce){.sidebar{background:var(--card);backdrop-filter:none;-webkit-backdrop-filter:none}}
 @media(prefers-reduced-motion:reduce){.page-enter>*{animation:none}}
+
+/* Permission semantics, not decorative status colors. */
+:root{--blue-650:#2159e2;--blue-550:#3073f1;--blue-100:#dbeafe;--blue-50:#eff6ff;--green-650:#159448;--orange-650:#d15c0b;--rose-650:#d32451;--green-ink:#bbf7d0;--orange-ink:#fed7aa;--rose-ink:#fecdd3}
+.setup{isolation:isolate;position:relative;background:rgba(10,10,10,.76);backdrop-filter:blur(28px) saturate(1.25);-webkit-backdrop-filter:blur(28px) saturate(1.25);border-radius:var(--r-window);box-shadow:inset 0 2px 12px #ffffff08,inset 0 -12px 24px #00000070}
+.permission-list{gap:var(--space-2)}
+.permission-row{min-height:56px;background:rgba(16,16,16,.82);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--in-raise)}
+.permission-row .row-label{font-weight:500}
+.permission-row[data-permission=microphone] .pixel-icon{color:#93c5fd}
+.permission-row[data-permission=accessibility] .pixel-icon{color:#c4b5fd}
+.permission-row[data-permission=inputMonitoring] .pixel-icon{color:#fdba74}
+.permission-action,.permission-status{border-radius:var(--r-full);padding:var(--space-2) var(--space-4);font-size:var(--type-small);min-height:40px;display:inline-flex;align-items:center;justify-content:center;min-width:96px;box-shadow:inset 0 2px 5px #ffffff13,inset 0 -6px 12px #00000045}
+.permission-row[data-state=granted] .permission-status{background:color-mix(in srgb,var(--green-650) 23%,#101010);color:var(--green-ink)}
+.permission-row[data-state=denied] .permission-action,.permission-row[data-state=restricted] .permission-status{background:color-mix(in srgb,var(--rose-650) 25%,#101010);color:var(--rose-ink)}
+.permission-row[data-state=inconsistent] .permission-action,.permission-row[data-state=notGranted] .permission-action,.permission-row[data-state=unknown] .permission-action{background:color-mix(in srgb,var(--orange-650) 25%,#101010);color:var(--orange-ink)}
+.permission-row[data-state=notDetermined] .permission-action{background:color-mix(in srgb,var(--blue-650) 26%,#101010);color:var(--blue-100)}
+.permission-row .permission-action:hover:not(:disabled){filter:brightness(1.2)}
+@media(prefers-reduced-transparency:reduce){.setup,.permission-row{background:var(--card);backdrop-filter:none;-webkit-backdrop-filter:none}}

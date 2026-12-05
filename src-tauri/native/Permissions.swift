@@ -3,8 +3,11 @@ import AVFoundation
 import ApplicationServices
 import IOKit.hid
 import Foundation
+import CoreGraphics
+import Carbon.HIToolbox
 
-// Native queries adapted from Superflow 2's SystemPermissionGate.
+// Do not derive TCC denial from persisted prompt history. AX exposes trusted
+// versus untrusted, not the user's historical grant/deny choice.
 @_cdecl("superflow_permission_status")
 public func permissionStatus(_ kind: Int32) -> Int32 {
     switch kind {
@@ -12,44 +15,54 @@ public func permissionStatus(_ kind: Int32) -> Int32 {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return 1
         case .notDetermined: return 0
-        default: return 2
+        case .denied: return 2
+        case .restricted: return 5
+        @unknown default: return 3
         }
-    case 1: return AXIsProcessTrusted() ? 1 : (UserDefaults.standard.bool(forKey: "permission.asked.1") ? 2 : 0)
-    case 2: return CGPreflightListenEventAccess() && IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted ? 1 : (UserDefaults.standard.bool(forKey: "permission.asked.2") ? 2 : 0)
+    case 1: return AXIsProcessTrusted() ? 1 : 4
+    case 2:
+        let cg = CGPreflightListenEventAccess()
+        let hid = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
+        if cg && hid == kIOHIDAccessTypeGranted { return 1 }
+        if cg || hid == kIOHIDAccessTypeGranted { return 6 }
+        if hid == kIOHIDAccessTypeDenied { return 2 }
+        if hid == kIOHIDAccessTypeUnknown { return 0 }
+        return 3
     default: return 3
     }
 }
 
+private var microphoneRequestInFlight = false
+// Called on AppKit's main thread. Return whether the request was initiated,
+// not whether the user granted it. The caller re-reads the live frameworks.
 @_cdecl("superflow_request_permission")
-public func requestPermission(_ kind: Int32, _ settings: Int32) {
-    DispatchQueue.main.async {
-        if settings == 0 {
-            UserDefaults.standard.set(true, forKey: "permission.asked.\(kind)")
-            switch kind {
-            case 0: AVCaptureDevice.requestAccess(for: .audio) { _ in }
-            case 1: _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            case 2:
-                _ = CGRequestListenEventAccess()
-                _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-            default: return
-            }
-        } else {
-            let pane: String
-            switch kind {
-            case 0: pane = "Privacy_Microphone"
-            case 1: pane = "Privacy_Accessibility"
-            case 2: pane = "Privacy_ListenEvent"
-            default: return
-            }
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane) {
-                NSWorkspace.shared.open(url)
-            }
+public func requestPermission(_ kind: Int32, _ settings: Int32) -> Int32 {
+    guard (0...2).contains(kind) else { return 0 }
+    let status = permissionStatus(kind)
+    if status == 1 { return 1 }
+    if status == 5 { return 0 }
+    if settings == 0 && status == 0 && kind == 0 {
+        if microphoneRequestInFlight { return 1 }
+        microphoneRequestInFlight = true
+        AVCaptureDevice.requestAccess(for: .audio) { _ in
+            DispatchQueue.main.async { microphoneRequestInFlight = false }
         }
+        return 1
     }
+    if settings == 0 && status == 0 && kind == 2 {
+        _ = CGRequestListenEventAccess()
+        if permissionStatus(kind) == 1 { return 1 }
+    }
+    let pane: String
+    switch kind {
+    case 0: pane = "Privacy_Microphone"
+    case 1: pane = "Privacy_Accessibility"
+    default: pane = "Privacy_ListenEvent"
+    }
+    guard let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?" + pane) else { return 0 }
+    return NSWorkspace.shared.open(url) ? 1 : 0
 }
 
-import CoreGraphics
-import Carbon.HIToolbox
 
 private var hotkeyMonitor: Any?
 private var localMonitor: Any?
@@ -251,12 +264,13 @@ private final class PixelNotchView: NSView {
             let distance=abs(i-count/2),value=distance == 0 ? shown : trail[distance-1]
             let half=min(4,max(0,Int((sqrt(value)*6).rounded())))
             for y in -half...half{
-                let rgb: (CGFloat,CGFloat,CGFloat)=half == 0 ? (49,85,143) : abs(y)==half ? (147,197,253) : (37,99,235)
+                let depth = half == 0 ? 0 : CGFloat(abs(y))/CGFloat(half)
+                let rgb: (CGFloat,CGFloat,CGFloat)=half == 0 ? (33,89,226) : depth >= 1 ? (239,246,255) : depth >= 0.75 ? (219,234,254) : depth >= 0.5 ? (37,99,235) : depth >= 0.25 ? (48,115,241) : (59,130,246)
                 NSColor(srgbRed:rgb.0/255,green:rgb.1/255,blue:rgb.2/255,alpha:1).setFill()
                 NSBezierPath(rect:NSRect(x:snap(start+CGFloat(i)*pitch),y:snap(centerY+CGFloat(y)*pitch-pixel/2),width:pixel,height:pixel)).fill()
             }
         }
-        let text=phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
+        let text=phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : phase == 5 ? "Starting" : phase == 6 ? "No speech" : "Review"
         (text as NSString).draw(at:NSPoint(x:12,y:centerY-7),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white])
     }
 }
@@ -268,7 +282,7 @@ private final class QuietPanel: NSPanel {
 @_cdecl("superflow_notch")
 public func updateNotch(_ phase: Int32, _ level: Float) {
     if phase == 0 { notchView?.stop();notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
-    if phase >= 3 && phase == previousNotchPhase && notch?.isVisible == false {return}
+    if [3,4,6].contains(phase) && phase == previousNotchPhase && notch?.isVisible == false {return}
     if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
     guard let screen = captureScreen else {return}
     let changed=phase != previousNotchPhase
@@ -276,8 +290,8 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
     if changed {notchGeneration &+= 1}
     let hasNotch = screen.safeAreaInsets.top > 0
     let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
-    let width = max(164, min(360, gap + (phase >= 3 ? 112 : 88)))
-    let height = max(32, screen.safeAreaInsets.top + (phase >= 3 ? 38 : 30))
+    let width = max(164, min(360, gap + ([3,4,6].contains(phase) ? 112 : 88)))
+    let height = max(32, screen.safeAreaInsets.top + ([3,4,6].contains(phase) ? 38 : 30))
     let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
     if notch == nil {
         let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -292,7 +306,7 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
     notchView?.hardwareInset=screen.safeAreaInsets.top
     notchView?.update(phase:Int(phase),level:CGFloat(max(0,min(1,level))))
     if notch?.isVisible != true {notch?.orderFrontRegardless()}
-    if changed && phase >= 3 {
+    if changed && [3,4,6].contains(phase) {
         let generation=notchGeneration
         DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 5.0 : 2.4)) {
             guard generation == notchGeneration else {return};notchView?.stop();notch?.orderOut(nil);captureScreen=nil

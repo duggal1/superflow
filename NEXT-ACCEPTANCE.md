@@ -18,3 +18,6 @@ Primary: local dictation and reliable delivery into the intended app. Secondary:
 
 ## Known limits
 Trial font binary not bundled; installed local face resolution unverified. Native glass is notch-only. Meeting capture, process-level supervision, full legacy parity and hardware performance are not complete. No release-quality claim.
+
+## Startup and S1-min​i refinement
+Prewarm real ASR decoder kernels and a real S1-mini generation before ready; first durable publication targets 80 ms, subsequent checkpoint cadence unchanged, bounded notification channel replaces polling. Measure before/after first sample, first partial, release and cleanup p95 on the same M1. A 10x speed improvement is a goal, not a measured result. S1-mini by Superwhisper receives the documented control line and raw transcript; greedy decoding and input-scaled generation ceiling up to 800. Filler-only empty output is an explicit non-insertion state. App dictionary follows the model; explicit corrections and spoken numerals are permitted, existing code/paths/numbers/negation are checked. No alternate model or raw insertion. Real model replay still required. Swift TCC statuses come from live framework queries; conflicting input-monitoring probes are surfaced, not guessed. Request acceptance is not grant. Re-check on focus and during capture.

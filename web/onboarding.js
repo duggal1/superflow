@@ -9,6 +9,7 @@ const shell=document.querySelector('.shell'),content=$('content'),next=$('next')
 const permissions=[['microphone','Microphone'],['accessibility','Accessibility'],['inputMonitoring','Input monitoring']];
 const titles=['Speak.\nIt types.','Permissions','Local models','Your shortcut','Try dictation','Ready to flow.'];
 let settingsTab='General';
+let pendingPermission=null,permissionNotice='';
 let soundEnabled=true,shortcutPassed=false,shortcutArmed=false;
 let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[];
 const art=mountArt($('art'));
@@ -24,13 +25,22 @@ function resetMeter(){activeMeter?.destroy();activeMeter=null}
 function appendMeter(parent){resetMeter();activeMeter=meter();parent.append(activeMeter.canvas);activeMeter.set(runtime.level)}
 async function call(name,args={}){if(!invoke)throw Error('Open the macOS application to use the local engine.');return invoke(name,args)}
 function permissionRows(){
- const rows=el('div','','rows');
+ const rows=el('div','','rows permission-list');
+ const labels={granted:'Granted',restricted:'Restricted',inconsistent:'Check settings',denied:'Settings',notGranted:'Settings',notDetermined:'Grant',unknown:'Check settings'};
  for(const [key,label] of permissions){
-  const row=el('div','','permission'),copy=el('div',label,'row-label');copy.prepend(pixelIcon(key));row.append(copy);
-  if(states[key]==='granted')row.append(el('span','Granted','granted'));
-  else{const n=btn(states[key]==='denied'?'Settings':'Grant',()=>request(key));n.disabled=busy||!invoke;row.append(n)}
+  const current=states[key]||'unknown';
+  const row=el('div','','permission permission-row'),copy=el('div',label,'row-label');
+  row.dataset.permission=key;row.dataset.state=current;copy.prepend(pixelIcon(key));row.append(copy);
+  if(current==='granted'||current==='restricted'){const badge=el('span',labels[current],'permission-status');row.append(badge)}
+  else {const n=btn(pendingPermission===key?'Waiting…':labels[current],()=>request(key),'permission-action');n.disabled=busy||Boolean(pendingPermission)||!invoke;n.setAttribute('aria-label',labels[current]+' '+label);row.append(n)}
   rows.append(row)
- }return rows
+ }
+ if(permissionNotice){const notice=el('p',permissionNotice,'status-line');notice.setAttribute('role','status');rows.append(notice)}
+ return rows
+}
+function updatePermissionsUI(){
+ if(view==='setup'&&step===1){renderSetup();return}
+ if(view==='workspace'&&page==='Settings'&&settingsTab==='General'){const existing=document.querySelector('.settings-group .permission-list');if(existing)existing.replaceWith(permissionRows())}
 }
 function renderSetup(animate=false){
  resetMeter();
@@ -43,7 +53,7 @@ function renderSetup(animate=false){
  if(step===2){
   
   const box=el('div','','rows');
-  for(const label of ['Nemotron 3.5 · INT8','S1 Mini · Q4','Silero · neural VAD']){const row=el('div',label,'permission');row.append(el('span',runtime.engine==='ready'?'Ready':'Local','detail'));box.append(row)}content.append(box);
+  for(const label of ['Nemotron 3.5 · INT8','S1-mini by Superwhisper','Silero · neural VAD']){const row=el('div',label,'permission');row.append(el('span',runtime.engine==='ready'?'Ready':'Local','detail'));box.append(row)}content.append(box);
   const track=el('div','','transfer'),fill=el('span');fill.id='transfer-fill';track.append(fill);content.append(track,el('div','','detail'));content.lastChild.id='transfer-label';
   next.textContent=runtime.engine==='ready'?'Continue':runtime.engine==='preparing'?'Preparing…':runtime.engine==='failed'?'Try again':'Download models';
   next.disabled=busy||runtime.engine==='preparing'||!invoke;updateTransfer()
@@ -69,14 +79,35 @@ function updateTransfer(){
 }
 async function refresh(){
  if(!invoke){say('Native permissions require the macOS app.');return}
- const token=++generation;try{const result=await call('permission_status');if(token!==generation)return;const changed=permissions.some(([key])=>states[key]!==result[key]);states=result;if(changed){if(view==='setup'&&step===1)renderSetup();else if(view==='workspace'&&page==='Settings'){const existing=document.querySelector('.settings-group .rows');if(existing)existing.replaceWith(permissionRows())}}if(ready()&&!busy)say('')}catch(e){if(token===generation)say(formatError(e))}
+ const token=++generation;
+ try{
+  const result=await call('permission_status');if(token!==generation)return;
+  const wasReady=ready(),changed=permissions.some(([key])=>states[key]!==result[key]);states=result;
+  if(pendingPermission&&states[pendingPermission]==='granted'){pendingPermission=null;clearTimeout(watchTimer);permissionNotice=''}
+  if(Object.values(states).includes('inconsistent'))permissionNotice='macOS reports conflicting access states. Check Settings; relaunch if needed.';
+  else if(Object.values(states).includes('restricted'))permissionNotice='Microphone access is restricted by macOS.';
+  else if(!pendingPermission)permissionNotice='';
+  if(changed||!pendingPermission)updatePermissionsUI();
+  if(ready()&&!busy)say('');
+  if(view==='workspace'&&!wasReady&&ready()&&runtime.phase!=='recording'&&runtime.phase!=='starting'){
+   try{await call('repair_shortcut')}catch(e){toast(formatError(e))}
+  }
+ }catch(e){if(token===generation){say(formatError(e));if(view==='workspace')toast(formatError(e))}}
 }
-function stopWatch(){clearTimeout(watchTimer)}
-function watchPermission(key){stopWatch();const until=Date.now()+120000;const tick=async()=>{if(Date.now()>until||document.hidden)return;await refresh();if(states[key]!=='granted'&&Date.now()<until)watchTimer=setTimeout(tick,750)};watchTimer=setTimeout(tick,750)}
+function stopWatch(){clearTimeout(watchTimer);pendingPermission=null;permissionNotice=''}
+function watchPermission(key){
+ clearTimeout(watchTimer);const until=Date.now()+120000;
+ const tick=async()=>{if(pendingPermission!==key)return;if(Date.now()>=until){pendingPermission=null;permissionNotice='Access not granted. Try Settings again.';updatePermissionsUI();return}if(!document.hidden)await refresh();if(pendingPermission===key)watchTimer=setTimeout(tick,750)};
+ watchTimer=setTimeout(tick,750)
+}
 async function request(key){
- if(busy||!invoke)return;busy=true;if(view==='setup')renderSetup();say('Waiting for macOS…');
- try{await call('request_permission',{permission:key,settings:states[key]==='denied'});await refresh();if(states[key]!=='granted'){say('Allow access in System Settings, then return.');watchPermission(key)}}catch(e){say(formatError(e));toast(formatError(e))}
- finally{busy=false;if(view==='setup')renderSetup();else if(page==='Settings'){const existing=document.querySelector('.settings-group .rows');if(existing)existing.replaceWith(permissionRows())}}
+ if(busy||pendingPermission||!invoke)return;
+ busy=true;pendingPermission=key;permissionNotice='';updatePermissionsUI();
+ try{
+  await call('request_permission',{permission:key,settings:states[key]!=='notDetermined'});
+  await refresh();if(states[key]!=='granted'){permissionNotice='Allow access in macOS Settings, then return.';watchPermission(key)}
+ }catch(e){pendingPermission=null;permissionNotice=formatError(e);toast(formatError(e))}
+ finally{busy=false;updatePermissionsUI()}
 }
 async function record(){
  try{if(active())await call('end_dictation');else if(!processing()){practicePassed=false;await call('begin_dictation',{practice:view==='setup'})}await refreshRuntime()}catch(e){say(formatError(e));toast(formatError(e))}
@@ -92,7 +123,7 @@ async function advance(){
 }
 document.addEventListener('click',event=>{const b=event.target.closest('button');if(!b||b.disabled||b.classList.contains('sound-preview')||active()||processing()||b.id==='record-button'||(step===4&&b===next))return;void playSound(b===back?'control-back':'click-light')});
 next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
-function statusText(){if(view==='workspace'&&runtime.insertion==='practice')return 'Ready to dictate';if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':['blocked','failed_before_delivery'].includes(runtime.insertion)?'Not inserted · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
+function statusText(){if(view==='workspace'&&runtime.insertion==='practice')return 'Ready to dictate';if(runtime.error)return runtime.error;if(runtime.phase==='starting')return 'Starting microphone';if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='no_speech'?'No speech':runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':['blocked','failed_before_delivery'].includes(runtime.insertion)?'Not inserted · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
 function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;blockSound(active()||processing());
@@ -111,7 +142,7 @@ function applySnapshot(s){
  }
 }
 async function refreshRuntime(){try{applySnapshot(await call('snapshot'))}catch(e){say(formatError(e))}}
-function openWorkspace(){view='workspace';resetMeter();art.destroy();shell.hidden=true;workspace.hidden=false;renderWorkspace()}
+function openWorkspace(){view='workspace';void refresh();resetMeter();art.destroy();shell.hidden=true;workspace.hidden=false;renderWorkspace()}
 function renderWorkspace(){
  workspace.replaceChildren();const sidebar=el('aside','','sidebar'),word=el('div','Superflow','wordmark');word.prepend(pixelIcon('mark'));sidebar.append(word);const nav=el('nav','','nav');nav.setAttribute('aria-label','Workspace');
  for(const name of ['Dashboard','History','Settings']){const n=btn(name,()=>{if(page===name)return;page=name;historyOffset=0;historyQuery='';for(const item of nav.querySelectorAll('button')){if(item===n)item.setAttribute('aria-current','page');else item.removeAttribute('aria-current')}renderPage();$('page').scrollTop=0},'');n.prepend(pixelIcon(name));if(page===name)n.setAttribute('aria-current','page');nav.append(n)}
@@ -147,8 +178,8 @@ function historyItem(item){
 }
 async function loadHistory(){const token=++historyGeneration;try{const offset=page==='History'?historyOffset:0,query=page==='History'?historyQuery:'';const rows=await call('history',{offset,query});if(token!==historyGeneration||!$('history-list'))return;historyRows=offset?[...new Map(historyRows.concat(rows).map(row=>[row.id,row])).values()]:rows;const visible=page==='Dashboard'?rows.slice(0,3):historyRows;const list=$('history-list');list.replaceChildren(...(visible.length?visible.map(historyItem):[el('div','No dictations yet.','empty')]));if($('history-more'))$('history-more').hidden=rows.length<40}catch(e){if($('history-list'))$('history-list').replaceChildren(el('div',formatError(e),'empty'))}}
 async function loadDictionary(){try{const rows=await call('dictionary');if(!$('dictionary'))return;$('dictionary').replaceChildren(...(rows.length?rows.map(([a,b])=>{const row=el('div','','permission');row.append(el('span',a),el('span',b,'detail'),btn('Remove',async()=>{try{await call('remove_word',{spoken:a});await loadDictionary()}catch(e){toast(formatError(e))}}));return row}):[el('div','No custom terms.','empty')]))}catch(e){toast(formatError(e))}}
-window.addEventListener('focus',()=>{if(view==='setup'&&step===1||view==='workspace'&&page==='Settings')void refresh()});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(view==='setup'&&step===1||view==='workspace'&&page==='Settings'))void refresh()});
+window.addEventListener('focus',()=>{if(view==='setup'&&step>0||view==='workspace')void refresh()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(view==='setup'&&step>0||view==='workspace'))void refresh()});
 renderSetup();
 if(invoke){
  native.event.listen('runtime',event=>applySnapshot(event.payload)).then(()=>refreshRuntime()).catch(e=>say(formatError(e)));

@@ -15,7 +15,7 @@ export function meter(){
   const x0=Math.round((w-(count-1)*pitch-pixel)/2),y0=Math.round((h-pixel)/2),maxHalf=Math.max(0,Math.min(9,Math.floor((h-pixel)/(2*pitch))));
   for(let i=0;i<count;i++){const distance=Math.abs(i-middle),value=distance===0?shown:trail[distance-1]||0,taper=.32+.68*Math.cos(distance/Math.max(1,middle)*Math.PI/2);
    const half=Math.max(0,Math.min(maxHalf,Math.round(Math.sqrt(value)*maxHalf*1.8*taper)));
-   for(let y=-half;y<=half;y++){ctx.fillStyle=half===0?'#31558f':Math.abs(y)===half?'#93c5fd':y===0?'#60a5fa':'#2563eb';ctx.fillRect(x0+i*pitch,y0+y*pitch,pixel,pixel)}
+   for(let y=-half;y<=half;y++){const depth=half===0?0:Math.abs(y)/half;ctx.fillStyle=half===0?'#2159e2':depth>=1?'#eff6ff':depth>=.75?'#dbeafe':depth>=.5?'#2563eb':depth>=.25?'#3073f1':'#3b82f6';ctx.fillRect(x0+i*pitch,y0+y*pitch,pixel,pixel)}
   }
   if(!motion.matches&&(Math.abs(level-shown)>.0005||trail.some(v=>Math.abs(v-shown)>.0005)))schedule();else last=0
  }

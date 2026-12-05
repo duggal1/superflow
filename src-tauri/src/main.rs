@@ -6,7 +6,7 @@ use session::{Runtime,Snapshot,Purpose};
 #[cfg(target_os="macos")]
 unsafe extern "C" {
     fn superflow_permission_status(kind:i32)->i32;
-    fn superflow_request_permission(kind:i32,settings:i32);
+    fn superflow_request_permission(kind:i32,settings:i32)->i32;
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
@@ -16,19 +16,23 @@ struct AppError {code:&'static str,message:String,request_id:String}
 fn error(code:&'static str,message:&'static str)->AppError{AppError{code,message:message.into(),request_id:uuid::Uuid::new_v4().to_string()}}
 fn state(kind:i32)->&'static str{
     #[cfg(target_os="macos")]
-    {match unsafe{superflow_permission_status(kind)}{0=>"notDetermined",1=>"granted",2=>"denied",_=>"unknown"}}
+    {match unsafe{superflow_permission_status(kind)}{0=>"notDetermined",1=>"granted",2=>"denied",4=>"notGranted",5=>"restricted",6=>"inconsistent",_=>"unknown"}}
     #[cfg(not(target_os="macos"))]
     {let _=kind;"unknown"}
 }
 #[tauri::command]
 fn permission_status()->Permissions{Permissions{microphone:state(0),accessibility:state(1),input_monitoring:state(2)}}
 #[tauri::command]
-fn request_permission(permission:String,settings:bool)->Result<(),AppError>{
+async fn request_permission(app:AppHandle,permission:String,settings:bool)->Result<(),AppError>{
     let kind=match permission.as_str(){"microphone"=>0,"accessibility"=>1,"inputMonitoring"=>2,_=>return Err(error("invalid_permission","Unknown permission."))};
     #[cfg(target_os="macos")]
-    {unsafe{superflow_request_permission(kind,if settings { 1 } else { 0 });} Ok(())}
+    {
+        let(tx,rx)=std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_request_permission(kind,if settings{1}else{0})});}).map_err(|_|error("permission_request_failed","Could not schedule native permission request."))?;
+        match rx.recv_timeout(std::time::Duration::from_secs(10)){Ok(1)=>Ok(()),_=>Err(error("permission_request_failed","Could not open macOS permission settings."))}
+    }
     #[cfg(not(target_os="macos"))]
-    {let _=(kind,settings);Err(error("unsupported_platform","Permission setup requires macOS."))}
+    {let _=(app,kind,settings);Err(error("unsupported_platform","Permission setup requires macOS."))}
 }
 fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppError{code:"runtime_error",message,request_id:uuid::Uuid::new_v4().to_string()})}
 #[tauri::command]fn snapshot(runtime:State<'_,Arc<Runtime>>)->Result<Snapshot,AppError>{command(runtime.snapshot())}
@@ -53,10 +57,13 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]async fn arm_shortcut(runtime:State<'_,Arc<Runtime>>,app:AppHandle)->Result<(),AppError>{
  command((||{if state(1)!="granted"||state(2)!="granted"{return Err("Grant shortcut permissions first".into())}native::refresh_hotkey(&app)?;runtime.store.set("shortcut_verified","false")?;native::arm_shortcut();Ok(())})())
 }
+#[tauri::command]async fn repair_shortcut(app:AppHandle,runtime:State<'_,Arc<Runtime>>)->Result<(),AppError>{
+ command((||{if runtime.snapshot()?.phase=="recording"||runtime.snapshot()?.phase=="starting"{return Err("Finish recording before repairing shortcut".into())}if state(1)!="granted"||state(2)!="granted"{return Err("Grant shortcut permissions first".into())}native::refresh_hotkey(&app)})())
+}
 #[tauri::command]fn shortcut_verified(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("shortcut_verified").map(|v|v.as_deref()==Some("true")))}
 fn main(){
  tauri::Builder::default().setup(|app|{
   let root=app.path().app_data_dir()?;let runtime=Runtime::new(root,app.handle().clone()).map_err(std::io::Error::other)?;
   app.manage(runtime.clone());native::register(app.handle(),runtime).map_err(std::io::Error::other)?;Ok(())
- }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session,remove_word,sound_enabled,set_sound,legacy_status,arm_shortcut,shortcut_verified]).run(tauri::generate_context!()).expect("Superflow runtime failed");
+ }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session,remove_word,sound_enabled,set_sound,legacy_status,arm_shortcut,shortcut_verified,repair_shortcut]).run(tauri::generate_context!()).expect("Superflow runtime failed");
 }

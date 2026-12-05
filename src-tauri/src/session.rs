@@ -33,7 +33,7 @@ impl Runtime{
  fn publish(&self,i:&mut Inner){
   i.snapshot.seq=i.snapshot.seq.saturating_add(1);
   let v=i.snapshot.clone();
-  let phase=match v.phase.as_str(){"starting"|"recording"=>1,"processing"|"normalizing"|"inserting"=>2,"complete"=>if ["blocked","failed_before_delivery","posted_unverified"].contains(&v.insertion.as_str()){4}else{3},"failed"=>4,_=>0};
+  let phase=match v.phase.as_str(){"starting"=>5,"recording"=>1,"processing"|"normalizing"|"inserting"=>2,"complete"=>if v.insertion=="no_speech"{6}else if ["blocked","failed_before_delivery","posted_unverified"].contains(&v.insertion.as_str()){4}else{3},"failed"=>4,_=>0};
   crate::native::notch(&self.app,v.seq,phase,v.level);
   if let Err(e)=self.app.emit("runtime",v){eprintln!("Runtime event delivery: {e}")}
  }
@@ -65,7 +65,7 @@ impl Runtime{
    let mut last=Instant::now()-Duration::from_millis(33);
    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||capture::capture(&d,stop,
     ||worker.update_session(&start_id,|i|{if i.snapshot.phase=="starting"{i.snapshot.phase="recording".into()}}),
-    |level,_|{if last.elapsed()>=Duration::from_millis(30){last=Instant::now();worker.update_session(&capture_id,|i|{if i.snapshot.phase=="recording"{i.snapshot.level=level}})}},&published))).unwrap_or_else(|_|Err("Capture worker stopped unexpectedly; journal retained".into()));
+    |level,_|{if last.elapsed()>=Duration::from_millis(30){last=Instant::now();worker.update_session(&capture_id,|i|{if i.snapshot.phase=="recording"{i.snapshot.level=level}})}},&published,matches!(purpose,Purpose::External(_))))).unwrap_or_else(|_|Err("Capture worker stopped unexpectedly; journal retained".into()));
    let _=result_tx.send(result);finish.store(true,Ordering::Release);published.notify();
   });
   if let Err(ref e)=capture_thread{i.active=None;i.snapshot.phase="failed".into();i.snapshot.error=e.to_string();self.store.fail(&id,&e.to_string())?;self.publish(&mut i);return Err(e.to_string())}
