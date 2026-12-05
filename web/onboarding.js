@@ -90,7 +90,7 @@ async function advance(){
 }
 document.addEventListener('click',event=>{const b=event.target.closest('button');if(!b||b.disabled||active()||processing()||b.id==='record-button'||(step===4&&b===next))return;void playSound(b===back?'control-back':'click-light')});
 next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
-function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':['blocked','failed_before_delivery'].includes(runtime.insertion)?'Not inserted · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
+function statusText(){if(view==='workspace'&&runtime.insertion==='practice')return 'Ready to dictate';if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':['blocked','failed_before_delivery'].includes(runtime.insertion)?'Not inserted · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
 function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;blockSound(active()||processing());
@@ -102,7 +102,7 @@ function applySnapshot(s){
   if(step===2){if(old.engine!==s.engine)renderSetup();else updateTransfer()}
   if(step===4){if(old.phase!==s.phase)renderSetup();const out=$('practice-output');if(out)out.textContent=s.final_text||s.partial||'';say(statusText())}
  }else{
-  const live=$('live-status'),transcript=$('live-text');if(live)live.textContent=statusText();if(transcript)transcript.textContent=s.final_text||s.partial||'';
+  const live=$('live-status'),transcript=$('live-text');if(live)live.textContent=statusText();if(transcript){transcript.textContent=s.insertion==='practice'?'':s.final_text||s.partial||'';transcript.hidden=!transcript.textContent;}
   const rec=$('record-button');if(rec){rec.textContent=active()?'Stop recording':processing()?'Processing…':'Record here';rec.disabled=processing()||s.engine!=='ready'}
   const engine=$('settings-engine'),prepare=$('settings-prepare');if(engine)engine.textContent=s.engine==='ready'?'Models ready':s.engine==='preparing'?(s.model||'Preparing')+(s.total?' · '+Math.round(s.bytes/s.total*100)+'%':''):s.error||s.engine;if(prepare)prepare.disabled=['ready','preparing'].includes(s.engine);
   if(old.phase!==s.phase&&['complete','failed'].includes(s.phase)){if(page==='Dashboard'||page==='History'){historyOffset=0;void loadHistory();}if(page==='Dashboard')void loadStats()}
@@ -115,12 +115,12 @@ function navIcon(name){const svg=document.createElementNS('http://www.w3.org/200
 function renderWorkspace(){
  workspace.replaceChildren();const sidebar=el('aside','','sidebar'),word=el('div','Superflow','wordmark');sidebar.append(word);const nav=el('nav','','nav');nav.setAttribute('aria-label','Workspace');
  for(const name of Object.keys(icons)){const n=btn(name,()=>{if(page===name)return;page=name;historyOffset=0;historyQuery='';renderWorkspace()},'');n.prepend(navIcon(name));if(page===name)n.setAttribute('aria-current','page');nav.append(n)}
- const shortcut=el('div','⌃ ⌥ Space','shortcut-footer');sidebar.append(nav,shortcut);const main=el('section','','page');main.id='page';workspace.append(sidebar,main);renderPage()
+ const shortcut=el('div','⌃ ⌥ Space','shortcut-footer');sidebar.append(nav,shortcut);const main=el('section','','page');main.id='page';workspace.append(sidebar,main);renderPage();window.scrollTo(0,0)
 }
 function renderPage(){
  resetMeter();const main=$('page');if(!main)return;main.replaceChildren();const head=el('header','','page-head');head.append(el('h1',page));main.append(head);
  if(page==='Dashboard'){
-  const hero=el('div','','hero'),metric=el('div','','metric'),figure=el('div','—','figure');figure.id='figure';metric.append(figure,el('span','Dictations','detail'));head.append(metric);appendMeter(hero);const live=el('p',statusText(),'status-line');live.id='live-status';const txt=el('p',runtime.final_text||runtime.partial||'','practice-output');txt.id='live-text';const rec=btn(active()?'Stop recording':processing()?'Processing…':'Record here',record,'primary');rec.id='record-button';rec.disabled=processing()||runtime.engine!=='ready';const controls=el('div','','record-controls');controls.append(live,rec);hero.append(txt,controls);main.append(hero);
+  const hero=el('div','','hero'),metric=el('div','','metric'),figure=el('div','—','figure');figure.id='figure';metric.append(figure,el('span','Dictations','detail'));head.append(metric);appendMeter(hero);const live=el('p',statusText(),'status-line');live.id='live-status';const txt=el('p',runtime.insertion==='practice'?'':runtime.final_text||runtime.partial||'','practice-output');txt.id='live-text';txt.hidden=!txt.textContent;const rec=btn(active()?'Stop recording':processing()?'Processing…':'Record here',record,'primary');rec.id='record-button';rec.disabled=processing()||runtime.engine!=='ready';const controls=el('div','','record-controls');controls.append(live,rec);hero.append(txt,controls);main.append(hero);
   const title=el('div','','section-head');title.append(el('h2','Recent dictations'),btn('View history',()=>{page='History';renderWorkspace()}));main.append(title);const list=el('div','Loading…','row-list');list.id='history-list';main.append(list);void loadStats();void loadHistory()
  }
  if(page==='History'){

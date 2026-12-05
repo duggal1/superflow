@@ -81,6 +81,8 @@ try{
  await integrated.getByRole('button',{name:'Open Superflow'}).click();
  await integrated.getByRole('heading',{name:'Dashboard'}).waitFor();
  await integrated.getByText('No dictations yet.').waitFor();
+ assert.equal(await integrated.locator('#live-text').isHidden(),true);
+ assert.equal(await integrated.locator('#live-status').innerText(),'Ready to dictate');
  await integrated.screenshot({path:'dashboard.png'});
  await integrated.getByRole('button',{name:'History',exact:true}).click();
  await integrated.getByRole('heading',{name:'History'}).waitFor();
@@ -92,6 +94,7 @@ try{
  await integrated.locator('#dictionary').getByText('super flow',{exact:true}).waitFor();
  await integrated.getByRole('button',{name:'Remove',exact:true}).click();
  await integrated.getByText('No custom terms.').waitFor();
+ await integrated.locator('#page').evaluate(e=>e.scrollTop=0);
  await integrated.screenshot({path:'settings.png'});
  assert.equal(await integrated.locator('.settings-group').count(),5);
  assert.equal(await integrated.locator('.permission small').count(),0);

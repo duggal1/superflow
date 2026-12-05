@@ -35,7 +35,7 @@ impl Store {
  pub fn finish(&self,id:&str,outcome:&str)->R<()> {self.conn()?.execute("UPDATE sessions SET status='complete', insertion_status=?2,ended_at=?3 WHERE id=?1",params![id,outcome,now()]).map_err(err)?;Ok(())}
  pub fn fail(&self,id:&str,message:&str)->R<()> {self.conn()?.execute("UPDATE sessions SET status='failed',error=?2,ended_at=?3,insertion_status=CASE WHEN insertion_status='posting' THEN 'uncertain' ELSE insertion_status END WHERE id=?1",params![id,message,now()]).map_err(err)?;Ok(())}
  pub fn history(&self,offset:u32,query:&str)->R<Vec<Entry>> {
-  let conn=self.conn()?;let mut s=conn.prepare("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE instr(lower(raw_text||' '||final_text),lower(?1))>0 OR ?1='' ORDER BY started_at DESC,id DESC LIMIT 40 OFFSET ?2").map_err(err)?;
+  let conn=self.conn()?;let mut s=conn.prepare("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE insertion_status!='practice' AND (instr(lower(raw_text||' '||final_text),lower(?1))>0 OR ?1='') ORDER BY started_at DESC,id DESC LIMIT 40 OFFSET ?2").map_err(err)?;
   let rows=s.query_map(params![query,offset],|r|Ok(Entry{id:r.get(0)?,started_at:r.get(1)?,status:r.get(2)?,raw_text:r.get(3)?,final_text:r.get(4)?,insertion_status:r.get(5)?,error:r.get(6)?,samples:r.get(7)?})).map_err(err)?;
   rows.collect::<Result<Vec<_>,_>>().map_err(err)
  }
@@ -132,4 +132,10 @@ mod legacy_tests {
   assert_eq!(before,fs::read(&legacy).unwrap());drop(store);fs::remove_dir_all(base).unwrap();
  }
  #[cfg(unix)] #[test]fn rejects_second_instance(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let first=Store::open(&p).unwrap();assert!(Store::open(&p).is_err());drop(first);drop(Store::open(&p).unwrap());fs::remove_dir_all(p).unwrap();}
+}
+
+#[cfg(test)]
+mod practice_history_tests {
+ use super::*;
+ #[test]fn practice_is_not_a_saved_dictation(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("practice").unwrap();s.raw("practice","sample",16000).unwrap();s.final_text("practice","Sample.").unwrap();s.finish("practice","practice").unwrap();assert!(s.history(0,"").unwrap().is_empty());assert!(s.history(0,"sample").unwrap().is_empty());assert_eq!(s.stats().unwrap().0,0);drop(s);fs::remove_dir_all(p).unwrap();}
 }
