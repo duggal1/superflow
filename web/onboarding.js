@@ -53,7 +53,7 @@ function renderSetup(animate=false){
  }
  if(step===4){
   appendMeter(content);
-  const output=el('div',runtime.final_text||runtime.partial||'Start recording','practice-output');output.id='practice-output';output.setAttribute('aria-live','polite');content.append(output);
+  const output=el('div',runtime.final_text||runtime.partial||'','practice-output');output.id='practice-output';output.setAttribute('aria-live','polite');content.append(output);
   next.textContent=active()?'Stop recording':processing()?'Cleaning…':practicePassed?'Continue':'Start recording';
   next.disabled=busy||processing()||!invoke||runtime.engine!=='ready'
  }
@@ -90,7 +90,7 @@ async function advance(){
 }
 document.addEventListener('click',event=>{const b=event.target.closest('button');if(!b||b.disabled||active()||processing()||b.id==='record-button'||(step===4&&b===next))return;void playSound(b===back?'control-back':'click-light')});
 next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
-function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':runtime.insertion==='blocked'?'Insertion blocked · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
+function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':['blocked','failed_before_delivery'].includes(runtime.insertion)?'Not inserted · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
 function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;blockSound(active()||processing());
@@ -100,7 +100,7 @@ function applySnapshot(s){
  activeMeter?.set(s.level);
  if(view==='setup'){
   if(step===2){if(old.engine!==s.engine)renderSetup();else updateTransfer()}
-  if(step===4){if(old.phase!==s.phase)renderSetup();const out=$('practice-output');if(out)out.textContent=s.final_text||s.partial||'Start recording';say(statusText())}
+  if(step===4){if(old.phase!==s.phase)renderSetup();const out=$('practice-output');if(out)out.textContent=s.final_text||s.partial||'';say(statusText())}
  }else{
   const live=$('live-status'),transcript=$('live-text');if(live)live.textContent=statusText();if(transcript)transcript.textContent=s.final_text||s.partial||'';
   const rec=$('record-button');if(rec){rec.textContent=active()?'Stop recording':processing()?'Processing…':'Record here';rec.disabled=processing()||s.engine!=='ready'}
@@ -109,7 +109,7 @@ function applySnapshot(s){
  }
 }
 async function refreshRuntime(){try{applySnapshot(await call('snapshot'))}catch(e){say(formatError(e))}}
-function openWorkspace(){view='workspace';resetMeter();shell.hidden=true;workspace.hidden=false;renderWorkspace()}
+function openWorkspace(){view='workspace';resetMeter();art.destroy();shell.hidden=true;workspace.hidden=false;renderWorkspace()}
 const icons={Dashboard:'M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z',History:'M4 3h16v3H4zm0 6h16v3H4zm0 6h16v3H4z',Settings:'M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3zM6 3h3v6H6zm9 6h3v6h-3zM7 15h3v6H7z'};
 function navIcon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','16');svg.setAttribute('height','16');svg.setAttribute('aria-hidden','true');const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('fill','currentColor');p.setAttribute('d',icons[name]);svg.append(p);return svg}
 function renderWorkspace(){

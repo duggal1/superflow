@@ -2,9 +2,12 @@ name: Validate Superflow
 on:
   pull_request:
   push:
-    branches: ['rebuild/**']
+    branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: superflow-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   browser:
     runs-on: ubuntu-24.04
@@ -24,6 +27,7 @@ jobs:
           path: |
             onboarding.png
             dashboard.png
+            settings.png
   core:
     runs-on: ubuntu-24.04
     steps:

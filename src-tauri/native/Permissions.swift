@@ -55,6 +55,7 @@ private var hotkeyMonitor: Any?
 private var localMonitor: Any?
 private var focusAtStart: AXUIElement?
 private var focusPID: pid_t = 0
+private var verification: (pid: pid_t, element: AXUIElement, expected: String)?
 private var pendingRestore: (() -> Void)?
 private var restoreGeneration: UInt64 = 0
 private var notch: NSPanel?
@@ -115,11 +116,24 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
           target != ProcessInfo.processInfo.processIdentifier,
           AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
           NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return 2 }
-    let current = focused(target)
-    if let initial = focusAtStart {
-        guard let current, CFEqual(initial, current) else { return 2 }
+    verification = nil
+    guard let initial = focusAtStart, let current = focused(target), CFEqual(initial,current) else { return 2 }
+    if textAttribute(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return 2 }
+    // Only exact selected-range replacement proves delivery; unsupported AX fields remain uncertain.
+    var expected: String?
+    if let old = textAttribute(current,kAXValueAttribute), old.utf16.count <= 262144 {
+        var rawRange: CFTypeRef?
+        if AXUIElementCopyAttributeValue(current,kAXSelectedTextRangeAttribute as CFString,&rawRange) == .success,
+           let rawRange, CFGetTypeID(rawRange) == AXValueGetTypeID() {
+            var range = CFRange()
+            let value = rawRange as! AXValue
+            if AXValueGetValue(value,.cfRange,&range), range.location >= 0, range.length >= 0,
+               range.location <= old.utf16.count, range.length <= old.utf16.count - range.location {
+                let result=(old as NSString).replacingCharacters(in:NSRange(location:range.location,length:range.length),with:text)
+                if result != old { expected=result }
+            }
+        }
     }
-    if let current, textAttribute(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return 2 }
     let flags = CGEventSource.flagsState(.combinedSessionState)
     guard flags.intersection([.maskCommand,.maskAlternate,.maskControl,.maskShift,.maskSecondaryFn]).isEmpty else { return 2 }
     pendingRestore?()
@@ -139,10 +153,11 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
         }
         saved.append(values)
     }
+    let key = pasteKeyCode()
     guard baseline == board.changeCount,
           let source = CGEventSource(stateID: .combinedSessionState),
-          let down = CGEvent(keyboardEventSource: source, virtualKey: pasteKeyCode(), keyDown: true),
-          let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return 2 }
+          let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return 2 }
     // Resolve the current command layer, including Dvorak-QWERTY command layouts.
     down.flags = .maskCommand; up.flags = .maskCommand
     func restore(_ count: Int) {
@@ -158,7 +173,8 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     board.clearContents()
     guard board.setString(text, forType: .string) else { restore(board.changeCount); return 3 }
     let ownChange = board.changeCount
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, !IsSecureEventInputEnabled() else { restore(ownChange); return 2 }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, !IsSecureEventInputEnabled(), let lastFocus=focused(target), CFEqual(current,lastFocus), textAttribute(lastFocus,kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { restore(ownChange); return 2 }
+    if let expected {verification=(target,current,expected)}
     down.postToPid(target); up.postToPid(target)
     restoreGeneration &+= 1
     let generation = restoreGeneration
@@ -169,6 +185,17 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
         pendingRestore = nil
     }
     // A successfully posted chord is not proof of delivery. Never retry it.
+    return 1
+}
+
+@_cdecl("superflow_verify_insert")
+public func verifyInsert() -> Int32 {
+    defer {verification=nil}
+    guard let record=verification, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == record.pid,
+          let current=focused(record.pid), CFEqual(current,record.element),
+          textAttribute(current,kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+          textAttribute(current,kAXValueAttribute) == record.expected else {return 0}
     return 1
 }
 

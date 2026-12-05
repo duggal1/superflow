@@ -42,7 +42,7 @@ impl Store {
  pub fn setting(&self,key:&str)->R<Option<String>>{let conn=self.conn()?;use rusqlite::OptionalExtension;conn.query_row("SELECT value FROM settings WHERE key=?1",[key],|r|r.get(0)).optional().map_err(err)}
  pub fn set(&self,key:&str,value:&str)->R<()> {self.conn()?.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(err)?;Ok(())}
  pub fn dictionary(&self)->R<Vec<(String,String)>>{let c=self.conn()?;let mut s=c.prepare("SELECT spoken,canonical FROM dictionary ORDER BY length(spoken) DESC,spoken LIMIT 1000").map_err(err)?;let r=s.query_map([],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;r.collect::<Result<Vec<_>,_>>().map_err(err)}
- pub fn add_word(&self,spoken:&str,canonical:&str)->R<()> {if spoken.trim().is_empty()||canonical.trim().is_empty()||spoken.len()>128||canonical.len()>128{return Err("Enter two terms of 1–128 bytes".into())}self.conn()?.execute("INSERT INTO dictionary VALUES(?1,?2) ON CONFLICT(spoken) DO UPDATE SET canonical=excluded.canonical",params![spoken.trim(),canonical.trim()]).map_err(err)?;Ok(())}
+ pub fn add_word(&self,spoken:&str,canonical:&str)->R<()> {if spoken.trim().is_empty()||canonical.trim().is_empty()||spoken.len()>128||canonical.len()>128{return Err("Enter two terms of 1–128 bytes".into())}let key=spoken.trim().to_lowercase();let n=self.conn()?.execute("INSERT INTO dictionary(spoken,canonical) SELECT ?1,?2 WHERE (SELECT count(*) FROM dictionary)<1000 OR EXISTS(SELECT 1 FROM dictionary WHERE spoken=?1) ON CONFLICT(spoken) DO UPDATE SET canonical=excluded.canonical",params![key,canonical.trim()]).map_err(err)?;if n!=1{return Err("Dictionary limit reached".into())}Ok(())}
  pub fn import_legacy(&self,path:&Path)->R<(usize,usize)>{
   use rusqlite::OpenFlags;
   let source=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
@@ -105,7 +105,7 @@ impl Store {
  pub fn get_entry(&self,id:&str)->R<Entry>{
   self.conn()?.query_row("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE id=?1",[id],|r|Ok(Entry{id:r.get(0)?,started_at:r.get(1)?,status:r.get(2)?,raw_text:r.get(3)?,final_text:r.get(4)?,insertion_status:r.get(5)?,error:r.get(6)?,samples:r.get(7)?})).map_err(err)
  }
- pub fn remove_word(&self,spoken:&str)->R<()> {self.conn()?.execute("DELETE FROM dictionary WHERE spoken=?1",[spoken]).map_err(err)?;Ok(())}
+ pub fn remove_word(&self,spoken:&str)->R<()> {if spoken.len()>128{return Err("Term exceeds limit".into())}self.conn()?.execute("DELETE FROM dictionary WHERE spoken=?1",[spoken]).map_err(err)?;Ok(())}
  pub fn recoverable(&self,id:&str)->R<bool>{self.conn()?.query_row("SELECT count(*) FROM sessions WHERE id=?1 AND status IN ('interrupted','failed') AND final_text='' AND insertion_status='none'",[id],|r|r.get::<_,i64>(0)).map(|n|n==1).map_err(err)}
  pub fn stats(&self)->R<(i64,i64)>{self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status!='practice'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)}
 }

@@ -1,5 +1,5 @@
 use crate::storage::{R,err};
-use tauri::{AppHandle,Emitter};
+use tauri::AppHandle;
 use std::sync::atomic::{AtomicBool,Ordering};
 static SHORTCUT_ARMED:AtomicBool=AtomicBool::new(false);
 static SHORTCUT_DOWN:AtomicBool=AtomicBool::new(false);
@@ -8,8 +8,8 @@ use std::{sync::{OnceLock,Arc,mpsc},ffi::CString,time::Duration};
 static RUNTIME:OnceLock<Arc<crate::session::Runtime>>=OnceLock::new();
 #[cfg(target_os="macos")]
 unsafe extern "C"{
- fn superflow_target()->i32;
  fn superflow_insert(target:i32,text:*const std::ffi::c_char)->i32;
+ fn superflow_verify_insert()->i32;
  fn superflow_notch(phase:i32,level:f32);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
@@ -46,7 +46,13 @@ pub fn refresh_hotkey(app:&AppHandle)->R<()>{
 pub fn insert(app:&AppHandle,target:i32,text:&str)->R<String>{
  #[cfg(target_os="macos")]{let text=CString::new(text).map_err(err)?;let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_insert(target,text.as_ptr())});}).map_err(err)?;
  let code=rx.recv_timeout(Duration::from_secs(5)).map_err(|_|"Insertion result unknown; never automatically retry".to_string())?;
- Ok(match code{0=>"confirmed",1=>"posted_unverified",2=>"blocked",_=>"failed_before_delivery"}.into())}
+ if code==1{
+  std::thread::sleep(Duration::from_millis(180));
+  let(tx,rx)=mpsc::sync_channel(1);
+  if app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_verify_insert()});}).is_ok()&&rx.recv_timeout(Duration::from_secs(2)).is_ok_and(|x|x==1){return Ok("confirmed".into())}
+  return Ok("posted_unverified".into())
+ }
+ Ok(match code{0=>"confirmed",2=>"blocked",_=>"failed_before_delivery"}.into())}
  #[cfg(not(target_os="macos"))]{let _=(app,target,text);Ok("blocked".into())}
 }
 pub fn notch(app:&AppHandle,seq:u64,phase:i32,level:f32){
