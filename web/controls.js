@@ -28,7 +28,7 @@ export function picker({label,value,options,onChange}){
    b.addEventListener('click',()=>{current=o.id;sync();close(true);onChange(current)});menu.append(b);return b});
   document.body.append(menu);trigger.setAttribute('aria-expanded','true');
   const rect=trigger.getBoundingClientRect(),height=menu.offsetHeight;
-  menu.style.width=Math.max(156,rect.width)+'px';menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';menu.style.top=(rect.bottom+height+8<=innerHeight?rect.bottom+6:Math.max(8,rect.top-height-6))+'px';
+  menu.style.width=Math.min(innerWidth-16,Math.max(156,rect.width))+'px';menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';menu.style.top=(rect.bottom+height+8<=innerHeight?rect.bottom+6:Math.max(8,rect.top-height-6))+'px';
   const selected=Math.max(0,options.findIndex(o=>o.id===current));choices[selected].focus();
   document.addEventListener('pointerdown',e=>{if(!root.contains(e.target)&&!menu?.contains(e.target))close()},{signal});
   document.addEventListener('focusin',e=>{if(!root.contains(e.target)&&!menu?.contains(e.target))close()},{signal});
