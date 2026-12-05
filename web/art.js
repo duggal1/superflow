@@ -180,6 +180,181 @@ vec3 artMaterial(vec2 uv,vec2 res,vec3 dark,vec3 air,vec3 paper,vec3 accent,vec3
 }
 `;
 const vertex='#version 300 es\nin vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
+const reference=String.raw`
+float refHash(vec2 p){
+ vec3 q=fract(vec3(p.x,p.y,p.x)*vec3(.1031,.1030,.0973));
+ q=q+vec3(dot(q,q.yzx+vec3(33.33)));
+ return fract((q.x+q.y)*q.z);
+}
+float refNoise(vec2 p){
+ vec2 i=floor(p);vec2 f=fract(p);vec2 w=f*f*(vec2(3.0)-2.0*f);
+ return mix(mix(refHash(i),refHash(i+vec2(1,0)),w.x),mix(refHash(i+vec2(0,1)),refHash(i+vec2(1,1)),w.x),w.y);
+}
+float refFbm(vec2 p){
+ return .55*refNoise(p)+.28*refNoise(p*2.07+vec2(13,7))+.12*refNoise(p*4.21+vec2(2,19))+.05*refNoise(p*8.41+vec2(31,3));
+}
+float refEllipse(vec2 p,vec2 c,vec2 r){return 1.0-length((p-c)/r);}
+float refSegment(vec2 p,vec2 a,vec2 b,float ra,float rb){
+ vec2 v=b-a;float t=clamp(dot(p-a,v)/dot(v,v),0.0,1.0);
+ return mix(ra,rb,t)-length(p-a-v*t);
+}
+vec3 refGrade(vec3 c,float saturation){
+ float l=dot(c,vec3(.2126,.7152,.0722));
+ return clamp(mix(vec3(l),c,saturation*2.0),vec3(0),vec3(1));
+}
+
+
+vec3 lakePigment(vec2 uv,vec2 res,vec3 dark,vec3 air,vec3 paper,vec3 accent,vec3 under,float phase,float oil,float sketch,vec4 motion){
+ float x=uv.x;float y=uv.y;float aa=max(.001,1.0/min(res.x,res.y));
+ float t=phase-floor(phase/6.28318530718)*6.28318530718;
+ vec2 p=uv*vec2(1.78,1.0);
+ float n=refFbm(p*vec2(8,13));float coarse=refFbm(p*5.0);
+ float bristle=refNoise(p*vec2(95,380)+vec2(3,8));
+ float scumble=refNoise(p*vec2(38,145)+vec2(8,4));
+ float tooth=refNoise(p*vec2(350,460));
+ float edge=(n-.5)*.016;
+ vec3 sky=mix(air,mix(air,paper,.55),smoothstep(.05,.61,y));
+ sky=mix(sky,mix(air,paper,.14),.17*coarse);
+ float drift=.021*motion.x*motion.z*sin(t);
+ vec2 cp=uv+vec2(drift,0);
+ float cloud=max(max(refEllipse(cp,vec2(.21,.15),vec2(.19,.125)),refEllipse(cp,vec2(.30,.075),vec2(.105,.085))),refEllipse(cp,vec2(.12,.20),vec2(.16,.068)));
+ cloud=max(cloud,max(refEllipse(cp,vec2(.41,.37),vec2(.14,.105)),refEllipse(cp,vec2(.35,.28),vec2(.078,.09))));
+ cloud=max(cloud,max(refEllipse(cp,vec2(.91,.065),vec2(.21,.14)),refEllipse(cp,vec2(.62,.47),vec2(.12,.043))));
+ float cloudField=cloud+(refFbm((cp+vec2(.012*sin(t)*motion.x*motion.y,0))*vec2(24,33))-.5)*1.35;
+ float cloudMask=smoothstep(-.12,.15,cloudField)*(1.0-smoothstep(.49,.59,y));
+ vec3 cloudShadow=mix(air,paper,.50);
+ vec3 cloudLight=mix(paper,accent,.13);
+ float cloudLit=smoothstep(.04,.52,cloudField+(scumble-.5)*.34);
+ vec3 c=mix(sky,mix(cloudShadow,cloudLight,cloudLit),cloudMask);
+ // Mountain silhouettes: successive ridges have less chromatic and tonal contrast at distance.
+ float far=.57-.056*exp(-pow(abs(x-.43)*8.5,2.0))-.026*exp(-pow(abs(x-.13)*11.0,2.0))+.030*(refFbm(vec2(x*14,4.2))-.5);
+ float mid=.615-.039*exp(-pow(abs(x-.15)*6.5,2.0))-.055*exp(-pow(abs(x-.76)*7.3,2.0))+.054*(refFbm(vec2(x*12,8.4))-.5);
+ float near=.675+.040*sin(x*9.0+.2)+.055*(refFbm(vec2(x*17,13.1))-.5);
+ vec3 farCol=mix(air,dark,.37);vec3 midCol=mix(air,dark,.59);vec3 nearCol=mix(mix(dark,under,.24),air,.28);
+ c=mix(c,farCol,smoothstep(-aa,aa,y-far+edge*.26));
+ c=mix(c,midCol,smoothstep(-aa,aa,y-mid+edge*.42));
+ c=mix(c,nearCol*(.85+.32*n),smoothstep(-aa,aa,y-near+edge*.6));
+ // The lake is a shallow irregular basin, occluded by nearer rolling land.
+ float lakeTop=.723+.018*sin(x*9.0+1.1)+.015*(refNoise(vec2(x*27,2.3))-.5);
+ float lakeBottom=.865-.115*pow(abs(x-.48)*1.8,1.5)+.012*(refFbm(vec2(x*21,9.3))-.5);
+ float lakeMask=smoothstep(-aa,aa,y-lakeTop)*smoothstep(-aa,aa,lakeBottom-y)*smoothstep(.12,.23,x)*(1.0-smoothstep(.73,.89,x));
+ float ripple=refNoise(vec2(x*31.0,y*360.0+.6*sin(t)*motion.x*motion.w));
+ float reflected=exp(-pow(abs(x-.47)*8.5,2.0))*(.3+.7*ripple);
+ vec3 water=mix(mix(air,dark,.24),mix(air,paper,.65),smoothstep(.1,.9,ripple)*.55);
+ water=mix(water,mix(paper,accent,.18),reflected*.42);
+ c=mix(c,water,lakeMask);
+ float land=.84-.22*pow(max(x,0.0),2.2)-.11*exp(-pow(x*5.1,2.0))+.025*sin(8.8*x)+.042*(refFbm(vec2(x*12,21.0))-.5);
+ float grass=smoothstep(-aa,aa,y-land+edge);
+ float patches=refFbm(p*vec2(12,21)+vec2(7,3));
+ vec3 grassShadow=mix(dark,under,.40);
+ vec3 grassSun=mix(under,accent,.38);
+ float sun=smoothstep(.29,.74,patches+.18*x+.08*(y-.8));
+ vec3 meadow=mix(grassShadow,grassSun,sun);
+ meadow=mix(meadow,mix(accent,paper,.27),smoothstep(.65,.91,patches+.22*scumble)*.37);
+ c=mix(c,meadow,grass);
+ // Broken, directional marks in the foreground, not uniform noise over the sky.
+ float blades=refNoise(p*vec2(160,72)+vec2(3,7));
+ float flecks=smoothstep(.86,.98,blades)*smoothstep(.48,.78,scumble)*grass;
+ c=mix(c,mix(paper,accent,.36),flecks*.73);
+ // Rocks are irregular mineral planes, partly buried by meadow.
+ float rock=max(refEllipse(uv,vec2(.055,.82),vec2(.093,.076)),refEllipse(uv,vec2(.17,.91),vec2(.073,.045)));
+ rock=max(rock,max(refEllipse(uv,vec2(.68,.95),vec2(.09,.056)),refEllipse(uv,vec2(.61,.79),vec2(.04,.024))));
+ float rockMask=smoothstep(-.04,.04,rock+(coarse-.5)*.36);
+ vec3 stone=mix(mix(dark,paper,.46),mix(paper,accent,.14),smoothstep(.35,.72,n+(bristle-.5)*.26));
+ c=mix(c,stone,rockMask*grass);
+ // Oak silhouette: tapered connected limbs, then irregular overlapping foliage masses.
+ // Local coordinates preserve the tree's aspect instead of stretching it with the canvas.
+ vec2 q=vec2((x-.82)*clamp(res.x/res.y,1.0,2.3),y);
+ float trunk=refSegment(q,vec2(.075,.685),vec2(.035,.49),.046,.024);
+ trunk=max(trunk,refSegment(q,vec2(.035,.49),vec2(-.038,.36),.024,.017));
+ trunk=max(trunk,refSegment(q,vec2(-.038,.36),vec2(-.18,.30),.017,.007));
+ trunk=max(trunk,refSegment(q,vec2(-.18,.30),vec2(-.37,.32),.007,.003));
+ trunk=max(trunk,refSegment(q,vec2(-.038,.36),vec2(.032,.23),.015,.008));
+ trunk=max(trunk,refSegment(q,vec2(.032,.23),vec2(.19,.17),.008,.003));
+ trunk=max(trunk,refSegment(q,vec2(.035,.49),vec2(-.13,.43),.014,.006));
+ trunk=max(trunk,refSegment(q,vec2(-.13,.43),vec2(-.29,.46),.006,.002));
+ trunk=max(trunk,refSegment(q,vec2(.032,.23),vec2(-.09,.14),.009,.003));
+ float bark=refNoise(q*vec2(145,29)+vec2(6,4));
+ vec3 wood=mix(dark,mix(dark,accent,.42),smoothstep(.25,.78,bark));
+ c=mix(c,wood,smoothstep(-aa,aa,trunk+(n-.5)*.009));
+ float crown=max(refEllipse(q,vec2(-.25,.26),vec2(.205,.105)),refEllipse(q,vec2(-.13,.18),vec2(.17,.115)));
+ crown=max(crown,max(refEllipse(q,vec2(.055,.15),vec2(.17,.104)),refEllipse(q,vec2(.19,.23),vec2(.18,.10))));
+ crown=max(crown,max(refEllipse(q,vec2(-.18,.39),vec2(.18,.086)),refEllipse(q,vec2(.045,.31),vec2(.18,.105))));
+ crown=max(crown,refEllipse(q,vec2(.26,.38),vec2(.14,.10)));
+ float leaf=refFbm(q*vec2(29,43)+vec2(8,11));float clusters=refNoise(q*vec2(82,110));
+ float canopy=smoothstep(-.035,.045,crown+(leaf-.5)*1.13+(clusters-.5)*.22);
+ float leafLight=smoothstep(.46,.78,leaf+.12*(.35-y)+.13*clusters);
+ vec3 foliage=mix(dark,mix(under,accent,.28),leafLight*.79);
+ foliage=mix(foliage,mix(under,paper,.22),smoothstep(.77,.93,clusters)*leafLight*.45);
+ c=mix(c,foliage,canopy);
+ // Static shallow impasto: directional bristle relief and sparse dry-contact gaps.
+ float relief=(bristle-.5)*.18+(scumble-.5)*.12+(tooth-.5)*.035;
+ c=c*(1.0+oil*relief);
+ c=mix(c,mix(c,paper,.25),oil*smoothstep(.72,.94,scumble)*.26);
+ c=mix(c,mix(c,dark,.28),sketch*smoothstep(.82,.96,bristle)*.32);
+ return clamp(c,vec3(0),vec3(1));
+}
+vec3 lakeMaterial(vec2 uv,vec2 res,vec3 dark,vec3 air,vec3 paper,vec3 accent,vec3 under,float phase,float oil,float sketch,vec4 motion,vec2 grade){
+ vec3 c=lakePigment(uv,res,dark,air,paper,accent,under,phase,oil,sketch,motion);
+ // A genuine spatial filter, zero additional evaluations at the default sharp setting.
+ if(grade.y>.001){
+  vec2 d=vec2(res.y/res.x,1.0)*(.001+.016*grade.y)*grade.y;
+  c=c*.36+lakePigment(clamp(uv+vec2(d.x,0),vec2(0),vec2(1)),res,dark,air,paper,accent,under,phase,oil,sketch,motion)*.16
+  +lakePigment(clamp(uv-vec2(d.x,0),vec2(0),vec2(1)),res,dark,air,paper,accent,under,phase,oil,sketch,motion)*.16
+  +lakePigment(clamp(uv+vec2(0,d.y),vec2(0),vec2(1)),res,dark,air,paper,accent,under,phase,oil,sketch,motion)*.16
+  +lakePigment(clamp(uv-vec2(0,d.y),vec2(0),vec2(1)),res,dark,air,paper,accent,under,phase,oil,sketch,motion)*.16;
+ }
+ return refGrade(c,grade.x);
+}
+
+
+vec3 aetherMaterial(vec2 uv,vec2 res,vec3 dark,vec3 mid,vec3 light,vec4 controls,float phase,float grain,float contrast,float noiseAmount){
+ float t=phase-floor(phase/6.28318530718)*6.28318530718;
+ float flow=controls.w;
+ // A closed orbit, not texture scrolling. Each lobe follows a different, bounded path.
+ vec2 motion=vec2(.055*sin(t),.029*(cos(t)-1.0))*flow;
+ vec2 q=uv+vec2(0,(controls.x-.5)*.46);
+ vec2 warp=vec2(refFbm(q*vec2(3.4,4.2)+vec2(2.1,7.3)),refFbm(q*vec2(4.2,3.1)+vec2(8.1,2.7)))-vec2(.5);
+ q=q+warp*(.08+.24*flow);
+ float left=refEllipse(q+motion,vec2(-.08,.38),vec2(.41,.32));
+ float right=refEllipse(q-motion*.72,vec2(.77,.49),vec2(.37,.37));
+ float bottom=refEllipse(q+vec2(-motion.y,motion.x)*.6,vec2(.51,.94),vec2(.62,.40));
+ float core=max(max(left,right),bottom);
+ float pearl=refFbm(q*vec2(9.0,11.0)+vec2(2.6,13.1));
+ float field=core+(pearl-.5)*(.29+.28*flow);
+ float soft=mix(.09,.39,controls.y);
+ float coverage=smoothstep(-soft,soft*.72,field);
+ // The dark channels remain saturated; whitening occurs in distinct luminous masses.
+ vec3 vivid=refGrade(mid,.77);
+ vec3 base=mix(dark,vivid,.74+.20*refNoise(q*vec2(5,6)));
+ vec3 mist=mix(vivid,light,.58);
+ vec3 white=mix(light,vec3(1),.46);
+ vec3 c=mix(base,mist,smoothstep(-soft*1.7,soft*.18,field));
+ c=mix(c,white,coverage);
+ // Fine static grain is strongest at the transition; no time-varying random seed.
+ vec2 pixel=floor(uv*res);
+ float g=refHash(pixel)-.5;
+ float g2=refHash(pixel+vec2(17,43))-.5;
+ float rim=1.0-smoothstep(.04,.60,abs(field));
+ float structure=refNoise(q*vec2(42,55));
+ c=c+vec3((g+g2*.55)*grain*(.045+.24*rim)*(1.0-.62*coverage));
+ c=mix(c,vivid,smoothstep(.62,.94,structure)*noiseAmount*rim*.22);
+ // Very thin diagonal specular traces, with asymmetric width and localized envelopes.
+ float lineY=.30-.17*uv.x+.012*sin(t+.7)*flow;
+ float dist=abs(uv.y-lineY);
+ float beam=exp(-dist/max(.0017,1.1/res.y))*smoothstep(.41,.80,uv.x);
+ float bloom=exp(-dist/.016)*smoothstep(.49,.90,uv.x)*.22;
+ float low=exp(-abs(uv.y-(1.13-.18*uv.x+.009*sin(t+2.0)*flow))/.003)*smoothstep(.67,.98,uv.x)*.42;
+ c=c+mix(light,vec3(1),.60)*(beam+bloom+low)*controls.z*.55;
+ // Sparse, low-contrast halftone only at the lateral edges of the optical field.
+ vec2 cell=fract(pixel/max(4.0,min(res.x,res.y)/115.0))-vec2(.5);
+ float dotMask=1.0-smoothstep(.10,.24,length(cell));
+ float edgeMask=max(smoothstep(.74,.99,uv.x),1.0-smoothstep(.12,.30,uv.x));
+ c=mix(c,white,dotMask*edgeMask*rim*noiseAmount*.20);
+ c=mix(vec3(.5),c,mix(.78,1.22,contrast));
+ return clamp(c,vec3(0),vec3(1));
+}
+`;
 const fragment=`#version 300 es
 precision highp float;
 uniform vec2 resolution;
@@ -187,16 +362,19 @@ uniform float scene;
 out vec4 color;
 float modPhase(float t){return mod(t,6.28318530718);}
 ${pigment}
+${reference}
 // A second material pass: broad distant light and a dark shoreline, no UI gradients.
 void main(){
  vec2 uv=vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y)/resolution;
- vec3 dark=vec3(.035,.064,.105), air=vec3(.19,.29,.39), paper=vec3(.43,.49,.55), accent=vec3(.26,.38,.52), under=vec3(.11,.18,.28);
- vec3 paint=artMaterial(uv,resolution,dark,air,paper,accent,under,.5,scene,1.,.24,vec4(.35,.5,.3,.3));
- float horizon=.61+.06*sin(uv.x*4.7)+.045*pigmentFractal(vec2(uv.x*8.,3.));
- float depth=smoothstep(horizon-.13,horizon+.26,uv.y);
- float veil=exp(-pow((uv.y-.34)*3.5,2.))*(.35+.65*pigmentFractal(uv*vec2(3.,7.)));
- vec3 atmosphere=mix(paint,vec3(.29,.39,.49),veil*.19);
- color=vec4(mix(atmosphere,atmosphere*vec3(.55,.67,.83),depth*.35),1.);
+ vec3 dark=vec3(.035,.065,.095), air=mix(vec3(.26,.37,.46),vec3(.33,.42,.50),scene*.3), paper=vec3(.74,.73,.64), accent=vec3(.37,.53,.58), under=vec3(.09,.18,.21);
+ vec4 motion=vec4(.25,.3,.15,.2);
+ vec3 lake=lakePigment(uv,resolution,dark,air,paper,accent,under,.5+scene*.8,.83,.16,motion);
+ vec3 pigmentColor=artMaterial(uv,resolution,dark,air,paper,accent,under,.5,scene,1.,.24,motion);
+ vec3 atmosphere=aetherMaterial(uv,resolution,dark,air,paper,vec4(.55,.37,.28,.15),.2+scene,.18,.23,.16);
+ float sky=1.-smoothstep(.32,.53,uv.y);
+ vec3 painted=mix(lake,pigmentColor,.09);
+ painted=mix(painted,atmosphere,sky*.13);
+ color=vec4(clamp(painted,0.,1.),1.);
 }`;
 export function mountArt(canvas){
  const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});let scene=0,program,observer;

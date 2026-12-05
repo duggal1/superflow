@@ -52,3 +52,5 @@ input:focus-visible,textarea:focus-visible{outline:2px solid #f2f2f2;outline-off
 .status-line{min-height:20px;color:var(--ink-2);font-size:14px;line-height:1.4}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:var(--space-3) var(--space-6);background:var(--float);box-shadow:var(--in-raise);border-radius:var(--r-full);font-size:14px;max-width:calc(100% - 48px);z-index:5}
 @media(max-width:760px){.workspace{grid-template-columns:1fr}.sidebar{gap:var(--space-2);padding:var(--space-3)}.sidebar .wordmark{margin:0}.nav{flex-direction:row;flex-wrap:wrap}.sidebar .detail{display:none}.page{padding:var(--space-4)}.field-row{grid-template-columns:1fr}.painting{min-height:240px}}
+
+.body h1{max-width:none;font-size:clamp(40px,5vw,56px);white-space:pre-line}.art-caption{background:none;box-shadow:none;padding:0;justify-content:flex-start;color:#f2f2f2;text-shadow:0 1px 8px #000}.art-caption span{font-size:12px}.nav button:not([aria-current]){box-shadow:var(--in-inset);background:#050505}.sidebar .wordmark{font-size:16px}

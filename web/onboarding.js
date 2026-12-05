@@ -5,7 +5,7 @@ const invoke=native?.core?.invoke;
 const $=id=>document.getElementById(id);
 const shell=document.querySelector('.shell'),content=$('content'),next=$('next'),back=$('back'),status=$('status'),progress=$('progress'),workspace=$('workspace');
 const permissions=[['microphone','Microphone','Capture your voice'],['accessibility','Accessibility','Insert your words'],['inputMonitoring','Input monitoring','Listen for your shortcut']];
-const titles=['Speak. It types.','Make it yours.','Your local engine.','One shortcut.','Try your voice.','Make words flow.'];
+const titles=['Speak.\nIt types.','Make it yours.','Your local engine.','One shortcut.','Try your voice.','Make words flow.'];
 let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[];
 const art=mountArt($('art'));
 const active=()=>['starting','recording'].includes(runtime.phase);
@@ -71,7 +71,7 @@ async function request(key){
  finally{busy=false;if(view==='setup')renderSetup();else if(page==='Settings')renderPage()}
 }
 async function record(){
- try{if(active())await call('end_dictation');else if(!processing()){practicePassed=false;await call('begin_dictation',{practice:true})}await refreshRuntime()}catch(e){say(formatError(e));toast(formatError(e))}
+ try{if(active())await call('end_dictation');else if(!processing()){practicePassed=false;await call('begin_dictation',{practice:view==='setup'})}await refreshRuntime()}catch(e){say(formatError(e));toast(formatError(e))}
 }
 async function advance(){
  if(busy)return;
@@ -84,6 +84,7 @@ async function advance(){
 next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
 function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':runtime.insertion==='blocked'?'Insertion blocked · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
 function applySnapshot(s){
+ if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;
  if(s.phase==='complete'&&s.insertion==='practice')practicePassed=true;
  activeMeter?.set(s.level);
@@ -133,7 +134,7 @@ function historyItem(item){
  row.append(actions);return row
 }
 async function loadHistory(){const token=++historyGeneration;try{const offset=page==='History'?historyOffset:0,query=page==='History'?historyQuery:'';const rows=await call('history',{offset,query});if(token!==historyGeneration||!$('history-list'))return;historyRows=offset?historyRows.concat(rows):rows;const visible=page==='Dashboard'?rows.slice(0,3):historyRows;const list=$('history-list');list.replaceChildren(...(visible.length?visible.map(historyItem):[el('div','No dictations yet.','empty')]));if($('history-more'))$('history-more').hidden=rows.length<40}catch(e){if($('history-list'))$('history-list').replaceChildren(el('div',formatError(e),'empty'))}}
-async function loadDictionary(){try{const rows=await call('dictionary');if(!$('dictionary'))return;$('dictionary').replaceChildren(...(rows.length?rows.map(([a,b])=>{const row=el('div',a,'permission');row.append(el('span',b,'detail'));return row}):[el('div','No custom terms.','empty')]))}catch(e){toast(formatError(e))}}
+async function loadDictionary(){try{const rows=await call('dictionary');if(!$('dictionary'))return;$('dictionary').replaceChildren(...(rows.length?rows.map(([a,b])=>{const row=el('div',a,'permission');row.append(el('span',b,'detail'),btn('Remove',async()=>{try{await call('remove_word',{spoken:a});await loadDictionary()}catch(e){toast(formatError(e))}}));return row}):[el('div','No custom terms.','empty')]))}catch(e){toast(formatError(e))}}
 window.addEventListener('focus',()=>{if(view==='setup'&&step===1||view==='workspace'&&page==='Settings')void refresh()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(view==='setup'&&step===1||view==='workspace'&&page==='Settings'))void refresh()});
 renderSetup();
