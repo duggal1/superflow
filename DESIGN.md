@@ -12,3 +12,14 @@ Native notch uses Lumen's .popover/.behindWindow/.active material, 20pt radius, 
 
 ## Selected waveform and permission states
 Use variant 03 from the six-shade comparison (selection inferred from prior recommendation): 650 #2159E2 idle; 500 #3B82F6 center; 550 #3073F1, 600 #2563EB, 100 #DBEAFE, 50 #EFF6FF outer. Same bands in web and native notch. Permission surfaces use green 650 for granted, rose 650 for denied/restricted, orange 650 for action required/inconsistent, blue for initial grant; glass treatment and pixel prefix icons. Never use a cached prompt flag as authorization evidence.
+
+## Interaction refinement
+Standard cursor pack from design-taste-skills/custom-cursor.html (24 CSS px, scaled original hotspots); pixel icons remain. Classic 800 Hz/15 ms/.40 click, selectable quieter Classic/Mechanical hover with 90 ms admission, original Select cue, CC0 Done/Needs you alerts. Hey Pierro exact assets excluded pending rights. Native alerts on milestone/review transitions; no sound during active capture. Word milestones 1k/5k/10k/15k use completed local final text, exclude practice/filler/legacy, highest crossing per completion, transactional cumulative total. Motion: 140ms hover, 90ms press, 190ms release, 230ms content transition, 320ms notification; transform/opacity only for entry; reduced motion respected. No continuous decoration or additional animation dependency.
+
+## Glyph refinement
+Replace the upward-pointing milestone symbol with a broad rounded pixel document with horizontal text lines; use one shared visual grid for app and native status states. Wordmark is a balanced horizontal four-bar voice mark. Terminal notch states replace the inactive recording waveform with a semantic glyph (document, completion, attention); waveform only while recording. No generic check badge or decorative icon container. Retain Standard cursors, blue palette, inner shadows and existing audio behavior.
+
+## Custom controls
+See [MACOS-UI-VS-CUSTOM-UI.md](MACOS-UI-VS-CUSTOM-UI.md). Visible product controls use custom materials and Standard cursor assets; preserve native range semantics, text editing and permission boundaries. Pixel scrubber and custom hover picker are used in General settings, with one persisted interface volume.
+
+The rejected chunky blue slider is superseded: one Sound surface with aligned rows, 20px inset track, 4px fixed-pitch blue pixels and 10×14px pale stepped marker; 44px hit target. Dropdown uses neutral text and a single tiny selected pixel mark, no saturated selected row or stacked option cards. No separate slider card.

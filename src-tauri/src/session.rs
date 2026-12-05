@@ -6,10 +6,10 @@ use crate::{storage::{Store,R,Entry,err},capture,inference::Engine,normalization
 pub struct Snapshot{
  pub seq:u64,pub phase:String,pub engine:String,pub error:String,pub id:Option<String>,
  pub partial:String,pub final_text:String,pub level:f32,pub speech:bool,pub insertion:String,
- pub bytes:u64,pub total:u64,pub model:String
+ pub bytes:u64,pub total:u64,pub model:String,pub milestone:Option<u64>
 }
 impl Default for Snapshot{
- fn default()->Self{Self{seq:0,phase:"idle".into(),engine:"missing".into(),error:String::new(),id:None,partial:String::new(),final_text:String::new(),level:0.,speech:false,insertion:String::new(),bytes:0,total:0,model:String::new()}}
+ fn default()->Self{Self{seq:0,phase:"idle".into(),engine:"missing".into(),error:String::new(),id:None,partial:String::new(),final_text:String::new(),level:0.,speech:false,insertion:String::new(),bytes:0,total:0,model:String::new(),milestone:None}}
 }
 struct Active{stop:Arc<AtomicBool>}
 struct Inner{snapshot:Snapshot,active:Option<Active>}
@@ -28,13 +28,19 @@ impl Runtime{
   this.prepare(false)?;Ok(this)
  }
  pub fn shortcut_verified(&self){if let Err(e)=self.app.emit("shortcut-verified",true){eprintln!("Shortcut verification event: {e}")}}
- pub fn report_error(&self,message:String){self.update(|i|i.snapshot.error=message)}
+ pub fn report_error(&self,message:String){self.update(|i|{
+  i.snapshot.error=message;
+  // A rejected global shortcut is an actionable failure even without a session.
+  // Never replace the phase or identity of an active recording.
+  if i.active.is_none(){i.snapshot.phase="failed".into();i.snapshot.id=None;i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.insertion.clear();i.snapshot.milestone=None;i.snapshot.level=0.;i.snapshot.speech=false;}
+ })}
  pub fn snapshot(&self)->R<Snapshot>{Ok(self.inner.lock().map_err(err)?.snapshot.clone())}
  fn publish(&self,i:&mut Inner){
   i.snapshot.seq=i.snapshot.seq.saturating_add(1);
   let v=i.snapshot.clone();
-  let phase=match v.phase.as_str(){"starting"=>5,"recording"=>1,"processing"|"normalizing"|"inserting"=>2,"complete"=>if v.insertion=="no_speech"{6}else if ["blocked","failed_before_delivery","posted_unverified"].contains(&v.insertion.as_str()){4}else{3},"failed"=>4,_=>0};
-  crate::native::notch(&self.app,v.seq,phase,v.level);
+  let phase=match v.phase.as_str(){"starting"=>5,"recording"=>1,"processing"|"normalizing"|"inserting"=>2,"complete"=>if v.insertion=="no_speech"{6}else if ["blocked","failed_before_delivery","posted_unverified"].contains(&v.insertion.as_str()){4}else if v.milestone.is_some(){7}else{3},"failed"=>4,_=>0};
+  let level=if phase==7{v.milestone.unwrap_or(0) as f32}else{v.level};
+  crate::native::notch(&self.app,v.seq,phase,level);
   if let Err(e)=self.app.emit("runtime",v){eprintln!("Runtime event delivery: {e}")}
  }
  fn update(&self,f:impl FnOnce(&mut Inner)){if let Ok(mut i)=self.inner.lock(){f(&mut i);self.publish(&mut i)}}
@@ -59,7 +65,7 @@ impl Runtime{
   self.store.begin(&id)?;
   let stop=Arc::new(AtomicBool::new(false));let done=Arc::new(AtomicBool::new(false));let (result_tx,result_rx)=mpsc::sync_channel(1);let (published,reader)=crate::audio_publication::channel();
   i.active=Some(Active{stop:stop.clone()});i.snapshot.id=Some(id.clone());i.snapshot.phase="starting".into();
-  i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.error.clear();i.snapshot.insertion.clear();i.snapshot.level=0.;i.snapshot.speech=false;
+  i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.error.clear();i.snapshot.insertion.clear();i.snapshot.level=0.;i.snapshot.speech=false;i.snapshot.milestone=None;
   let capture_started=Instant::now();let worker=self.clone();let d=dir.clone();let finish=done.clone();let capture_id=id.clone();let start_id=id.clone();
   let capture_thread=thread::Builder::new().name("superflow-capture".into()).spawn(move||{
    let mut last=Instant::now()-Duration::from_millis(33);
@@ -131,7 +137,7 @@ impl Runtime{
       Purpose::Recovery=>"recovered".to_owned(),
       Purpose::External(target)=>{self.store.posting(&id)?;crate::native::insert(&self.app,target,&final_text)?}
      };
-     self.store.finish(&id,&outcome)?;if matches!(purpose,Purpose::Practice){self.store.set("practice_passed","true")?;}self.update_session(&id,|i|i.snapshot.insertion=outcome);
+     let milestone=self.store.finish(&id,&outcome)?;if matches!(purpose,Purpose::Practice){self.store.set("practice_passed","true")?;}self.update_session(&id,|i|{i.snapshot.insertion=outcome;i.snapshot.milestone=milestone});
      Ok(final_text)
     })();
     if let Err(ref msg)=result{
@@ -156,7 +162,7 @@ impl Runtime{
   if !self.store.recoverable(&id)?{return Err("This session cannot be recovered automatically".into())}
   let dir=self.root.join("sessions").join(&id);
   self.store.state(&id,"processing")?;let stop=Arc::new(AtomicBool::new(true));
-  i.active=Some(Active{stop:stop.clone()});i.snapshot.id=Some(id.clone());i.snapshot.phase="processing".into();i.snapshot.error.clear();i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.insertion.clear();
+  i.active=Some(Active{stop:stop.clone()});i.snapshot.id=Some(id.clone());i.snapshot.phase="processing".into();i.snapshot.error.clear();i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.insertion.clear();i.snapshot.milestone=None;
   if self.tx.try_send(Job::Record{id:id.clone(),dir,done:stop,capture_result:None,publication:None,purpose:Purpose::Recovery}).is_err(){i.active=None;self.store.fail(&id,"Inference worker unavailable")?;return Err("Inference worker unavailable".into())}
   self.publish(&mut i);Ok(())
  }

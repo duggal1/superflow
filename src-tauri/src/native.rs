@@ -11,6 +11,7 @@ unsafe extern "C"{
  fn superflow_insert(target:i32,text:*const std::ffi::c_char)->i32;
  fn superflow_verify_insert()->i32;
  fn superflow_notch(phase:i32,level:f32);
+ fn superflow_feedback(data:*const u8,len:usize,volume:f32);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
 extern "C" fn hotkey(down:i32,target:i32){
@@ -27,6 +28,7 @@ extern "C" fn hotkey(down:i32,target:i32){
   let r=r.clone();
   if down==1{
    if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){
+    #[cfg(target_os="macos")] unsafe{superflow_feedback(std::ptr::null(),0,0.)}
     match r.start(crate::session::Purpose::External(target)){Ok(())=>OWNS.store(true,Ordering::Release),Err(e)=>r.report_error(e)}
    }
   }else if OWNS.swap(false,Ordering::AcqRel){let _=r.stop();}
@@ -56,7 +58,18 @@ pub fn insert(app:&AppHandle,target:i32,text:&str)->R<String>{
  #[cfg(not(target_os="macos"))]{let _=(app,target,text);Ok("blocked".into())}
 }
 pub fn notch(app:&AppHandle,seq:u64,phase:i32,level:f32){
- #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||{static LAST:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);if seq>LAST.load(std::sync::atomic::Ordering::Relaxed){LAST.store(seq,std::sync::atomic::Ordering::Relaxed);unsafe{superflow_notch(phase,level)}}});}
+ #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||{static LAST:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+ static PHASE:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(0);
+ if seq>LAST.load(Ordering::Relaxed){LAST.store(seq,Ordering::Relaxed);let previous=PHASE.swap(phase,Ordering::Relaxed);unsafe{superflow_notch(phase,level)}
+ if phase!=previous{
+  if phase==1||phase==5{unsafe{superflow_feedback(std::ptr::null(),0,0.)}}
+  else if [4,7].contains(&phase)&&RUNTIME.get().is_some_and(|r|r.store.setting("sound").is_ok_and(|v|v.as_deref()!=Some("false"))){
+   let bytes:&[u8]=if phase==4{include_bytes!("../../web/sounds/control-invalid.wav")}else{include_bytes!("../../web/sounds/confirm-choice.wav")};
+   let volume=RUNTIME.get().and_then(|r|r.store.setting("sound_volume").ok().flatten()).and_then(|s|s.parse::<u8>().ok()).unwrap_or(100).min(100) as f32/100.;
+   if volume>0.{unsafe{superflow_feedback(bytes.as_ptr(),bytes.len(),volume)}}
+  }
+ }
+ }});}
  #[cfg(not(target_os="macos"))] let _=(app,seq,phase,level);
 }
 
@@ -84,4 +97,9 @@ pub fn make_wave(dir:&std::path::Path,samples:u64,path:&std::path::Path)->R<()>{
  out.write_all(b"data").and_then(|_|out.write_all(&bytes.to_le_bytes())).map_err(err)?;
  let mut remaining=samples;while remaining>0{let n=remaining.min(4096)as usize;let block=crate::audio_spool::read_samples(&mut pcm,n)?;let buffer:Vec<u8>=block.into_iter().flat_map(|x|((x.clamp(-1.,1.)*32767.)as i16).to_le_bytes()).collect();out.write_all(&buffer).map_err(err)?;remaining-=n as u64}
  out.sync_all().map_err(err)?;drop(out);std::fs::rename(tmp,path).map_err(err)?;Ok(())
+}
+
+pub fn stop_feedback(app:&AppHandle){
+ #[cfg(target_os="macos")] if let Err(e)=app.run_on_main_thread(||unsafe{superflow_feedback(std::ptr::null(),0,0.)}){eprintln!("Stop feedback: {e}")}
+ #[cfg(not(target_os="macos"))] let _=app;
 }

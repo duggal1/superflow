@@ -29,6 +29,10 @@ jobs:
             dashboard.png
             settings.png
             permissions.png
+            milestone.png
+            sound-controls.png
+            sound-picker.png
+            sound-controls-narrow.png
   core:
     runs-on: ubuntu-24.04
     steps:

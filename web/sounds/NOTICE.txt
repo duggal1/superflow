@@ -1,1 +1,3 @@
 Original source: Sound-Library, public/sounds/collection/manifest.json. click-light, confirm-choice, control-invalid, control-back: Kenney, UI Audio and Interface Sounds, CC0 1.0. https://creativecommons.org/publicdomain/zero/1.0/ . No imported mouse or third-party restricted audio packs are included.
+
+Classic click is an original 800 Hz sine, 15 ms linear decay, amplitude 0.40. Select and Mechanical are original synthesized gestures, not Hey Pierro extracts. Done and Needs you reuse the existing CC0 Kenney assets. Verdant tools/website-sounds/README.md explicitly says no redistribution license was identified for Hey Pierro; exact assets are not bundled.

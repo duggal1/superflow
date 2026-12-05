@@ -56,6 +56,9 @@ impl Engine{
    if done.load(Ordering::Acquire)&&consumed==publication.map_or(available,|reader|reader.samples()){break}
    if let Some(reader)=publication{reader.wait()}
   }
+  // Flush the trailing feature context, as in sherpa-onnx's streaming Nemotron example.
+  // Decoder-only zero padding is not journaled, counted or played back.
+  stream.accept_waveform(16000,&[0.0;4800]);
   stream.input_finished();while self.asr.is_ready(&stream){self.asr.decode(&stream)}
   let text=self.asr.get_result(&stream).ok_or("Nemotron returned no result")?.text.trim().to_owned();
   Ok((text,consumed))

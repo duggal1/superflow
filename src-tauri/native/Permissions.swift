@@ -231,9 +231,31 @@ private final class PixelNotchView: NSView {
     var amplitude: CGFloat = 0
     var phase = 0
     var hardwareInset: CGFloat = 0
+    var milestone: Int = 0
     private var shown: CGFloat = 0
     private var trail = [CGFloat](repeating:0,count:8)
     private var timer: Timer?
+    private let topEdge=NSGradient(starting:NSColor.white.withAlphaComponent(0.08),ending:NSColor.clear)
+    private let bottomEdge=NSGradient(starting:NSColor.clear,ending:NSColor.black.withAlphaComponent(0.35))
+    // Same nine-cell product grid as web/icons.js. Draw only a static glyph for non-recording states.
+    private static let stateGlyphs: [String:[String]] = [
+        "milestone": ["001111100","011000110","110000011","110111011","110000011","110111011","110000011","011111110","001111100" ],
+        "attention": ["001111100","011000110","110010011","100010001","100010001","100000001","110010011","011000110","001111100" ],
+        "complete": ["001111100","011000110","110000011","100000101","100101001","100010001","110000011","011000110","001111100" ],
+        "processing": ["000000000","000000000","000000000","110110011","110110011","000000000","000000000","000000000","000000000" ],
+        "microphone": ["000111000","001111100","001111100","101111101","101111101","100000001","011111110","000010000","001111100" ],
+        "mark": ["000000000","000101000","000101000","010101010","010101010","010101010","000101000","000101000","000000000" ]
+    ]
+    private func drawStateGlyph(_ name:String, x:CGFloat, y:CGFloat, scale:CGFloat) {
+        guard let rows=Self.stateGlyphs[name] else{return}
+        let color = name == "attention" ? NSColor(srgbRed:1,green:0.64,blue:0.69,alpha:1) : NSColor(srgbRed:0.58,green:0.77,blue:0.99,alpha:1)
+        color.setFill()
+        let path=NSBezierPath()
+        for (row,line) in rows.enumerated(){for (col,cell) in line.enumerated() where cell == "1" {
+            path.appendRect(NSRect(x:((x+CGFloat(col)*2)*scale).rounded()/scale,y:((y+CGFloat(row)*2)*scale).rounded()/scale,width:2,height:2))
+        }}
+        path.fill()
+    }
     override var isFlipped: Bool { true }
     func update(phase:Int,level:CGFloat) {
         self.phase=phase;amplitude=phase == 1 ? level : 0
@@ -255,12 +277,18 @@ private final class PixelNotchView: NSView {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
             NSColor.black.setFill();NSBezierPath(roundedRect:bounds,xRadius:20,yRadius:20).fill()
         }
+        // Inset lighting clipped to the panel: no outline or external shadow.
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect:bounds,xRadius:20,yRadius:20).addClip()
+        topEdge?.draw(in:NSRect(x:0,y:0,width:bounds.width,height:8),angle:90)
+        bottomEdge?.draw(in:NSRect(x:0,y:bounds.height-10,width:bounds.width,height:10),angle:90)
+        NSGraphicsContext.restoreGraphicsState()
         let centerY=hardwareInset+(bounds.height-hardwareInset)/2
         let count=15, pixel:CGFloat=2, pitch:CGFloat=3
         let start=bounds.maxX-12-CGFloat(count-1)*pitch-pixel
         let scale=window?.backingScaleFactor ?? 1
         func snap(_ n:CGFloat)->CGFloat{(n*scale).rounded()/scale}
-        for i in 0..<count{
+        if phase == 1 { for i in 0..<count{
             let distance=abs(i-count/2),value=distance == 0 ? shown : trail[distance-1]
             let half=min(4,max(0,Int((sqrt(value)*6).rounded())))
             for y in -half...half{
@@ -270,8 +298,12 @@ private final class PixelNotchView: NSView {
                 NSBezierPath(rect:NSRect(x:snap(start+CGFloat(i)*pitch),y:snap(centerY+CGFloat(y)*pitch-pixel/2),width:pixel,height:pixel)).fill()
             }
         }
-        let text=phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : phase == 5 ? "Starting" : phase == 6 ? "No speech" : "Review"
-        (text as NSString).draw(at:NSPoint(x:12,y:centerY-7),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white])
+        } else {
+            let name=phase == 7 ? "milestone" : phase == 4 ? "attention" : phase == 3 ? "complete" : phase == 2 ? "processing" : phase == 5 ? "microphone" : "mark"
+            drawStateGlyph(name,x:12,y:centerY-9,scale:scale)
+        }
+        let text=phase == 7 ? "\(milestone.formatted()) words" : phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : phase == 5 ? "Starting" : phase == 6 ? "No speech" : "Needs you"
+        (text as NSString).draw(at:NSPoint(x:phase == 1 ? 12 : 38,y:centerY-7),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white])
     }
 }
 private final class QuietPanel: NSPanel {
@@ -282,7 +314,7 @@ private final class QuietPanel: NSPanel {
 @_cdecl("superflow_notch")
 public func updateNotch(_ phase: Int32, _ level: Float) {
     if phase == 0 { notchView?.stop();notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
-    if [3,4,6].contains(phase) && phase == previousNotchPhase && notch?.isVisible == false {return}
+    if [3,4,6,7].contains(phase) && phase == previousNotchPhase && notch?.isVisible == false {return}
     if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
     guard let screen = captureScreen else {return}
     let changed=phase != previousNotchPhase
@@ -290,8 +322,8 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
     if changed {notchGeneration &+= 1}
     let hasNotch = screen.safeAreaInsets.top > 0
     let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
-    let width = max(164, min(360, gap + ([3,4,6].contains(phase) ? 112 : 88)))
-    let height = max(32, screen.safeAreaInsets.top + ([3,4,6].contains(phase) ? 38 : 30))
+    let width = max(phase == 7 ? 240 : 164, min(360, gap + ([3,4,6,7].contains(phase) ? 112 : 88)))
+    let height = max(32, screen.safeAreaInsets.top + ([3,4,6,7].contains(phase) ? 38 : 30))
     let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
     if notch == nil {
         let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -304,11 +336,12 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
     }
     if notch?.frame != frame {notch?.setFrame(frame,display:false)}
     notchView?.hardwareInset=screen.safeAreaInsets.top
+    notchView?.milestone=phase == 7 ? Int(level) : 0
     notchView?.update(phase:Int(phase),level:CGFloat(max(0,min(1,level))))
     if notch?.isVisible != true {notch?.orderFrontRegardless()}
-    if changed && [3,4,6].contains(phase) {
+    if changed && [3,4,6,7].contains(phase) {
         let generation=notchGeneration
-        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 5.0 : 2.4)) {
+        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 || phase == 7 ? 5.0 : 2.4)) {
             guard generation == notchGeneration else {return};notchView?.stop();notch?.orderOut(nil);captureScreen=nil
         }
     }
@@ -335,6 +368,13 @@ public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) ->
 
 import AVFoundation
 private var playback: AVAudioPlayer?
+private var feedbackPlayer: AVAudioPlayer?
+@_cdecl("superflow_feedback")
+public func playFeedback(_ bytes: UnsafePointer<UInt8>?, _ length: Int, _ volume: Float) {
+    feedbackPlayer?.stop();feedbackPlayer=nil
+    guard let bytes,length>0 else{return}
+    do {let player=try AVAudioPlayer(data:Data(bytes:bytes,count:length));player.volume=0.65*max(0,min(1,volume));feedbackPlayer=player;if !player.play(){NSLog("Superflow feedback could not play")}}catch{NSLog("Superflow feedback unavailable: %@",error.localizedDescription)}
+}
 @_cdecl("superflow_play")
 public func playAudio(_ path: UnsafePointer<CChar>?) -> Int32 {
     guard let path, let value = String(validatingUTF8:path) else { return 0 }
