@@ -51,6 +51,8 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]fn remove_word(runtime:State<'_,Arc<Runtime>>,spoken:String)->Result<(),AppError>{command(runtime.store.remove_word(&spoken))}
 #[tauri::command]fn dictionary(runtime:State<'_,Arc<Runtime>>)->Result<Vec<(String,String)>,AppError>{command(runtime.store.dictionary())}
 #[tauri::command]fn add_word(runtime:State<'_,Arc<Runtime>>,spoken:String,canonical:String)->Result<(),AppError>{command(runtime.store.add_word(&spoken,&canonical))}
+#[tauri::command]fn sound_volume(runtime:State<'_,Arc<Runtime>>)->Result<u8,AppError>{command(runtime.store.setting("sound_volume").and_then(|v|match v{Some(s)=>s.parse::<u8>().map_err(crate::storage::err).and_then(|n|if n<=100{Ok(n)}else{Err("Invalid saved sound volume".into())}),None=>Ok(100)}))}
+#[tauri::command]fn set_sound_volume(app:AppHandle,runtime:State<'_,Arc<Runtime>>,volume:u8)->Result<(),AppError>{if volume>100{return Err(error("invalid_volume","Volume must be 0–100."))}command(runtime.store.set("sound_volume",&volume.to_string()))?;if volume==0{native::stop_feedback(&app)}Ok(())}
 #[tauri::command]fn sound_enabled(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("sound").map(|v|v.as_deref()!=Some("false")))}
 #[tauri::command]fn set_sound(app:AppHandle,runtime:State<'_,Arc<Runtime>>,enabled:bool)->Result<(),AppError>{command(runtime.store.set("sound",if enabled{"true"}else{"false"}))?;if !enabled{native::stop_feedback(&app)}Ok(())}
 #[tauri::command]fn legacy_status(runtime:State<'_,Arc<Runtime>>)->Result<String,AppError>{command(runtime.store.setting("legacy_import").map(|v|v.unwrap_or_else(||"not_found".into())))}
@@ -65,5 +67,5 @@ fn main(){
  tauri::Builder::default().setup(|app|{
   let root=app.path().app_data_dir()?;let runtime=Runtime::new(root,app.handle().clone()).map_err(std::io::Error::other)?;
   app.manage(runtime.clone());native::register(app.handle(),runtime).map_err(std::io::Error::other)?;Ok(())
- }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session,remove_word,sound_enabled,set_sound,legacy_status,arm_shortcut,shortcut_verified,repair_shortcut]).run(tauri::generate_context!()).expect("Superflow runtime failed");
+ }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session,remove_word,sound_enabled,set_sound,sound_volume,set_sound_volume,legacy_status,arm_shortcut,shortcut_verified,repair_shortcut]).run(tauri::generate_context!()).expect("Superflow runtime failed");
 }

@@ -39,7 +39,7 @@ try{
  const uiErrors=[];integrated.on('pageerror',e=>uiErrors.push(e.message));
  await integrated.addInitScript(()=>{
   let snapshot={seq:1,phase:'idle',engine:'missing',error:'',level:0,partial:'',final_text:'',insertion:'',bytes:0,total:0,model:''};
-  const handlers=new Map();let ready=false,shortcut=false,practice=false,sound=true;
+  const handlers=new Map();let ready=false,shortcut=false,practice=false,sound=true,volume=100;
   const permissions={microphone:'denied',accessibility:'notGranted',inputMonitoring:'inconsistent'};
   const rows=[],dictionary=[];
   const send=(name,payload)=>handlers.get(name)?.({payload});
@@ -53,6 +53,8 @@ try{
     case 'snapshot':return snapshot;
     case 'setup_complete':return ready;
     case 'sound_enabled':return sound;
+    case 'sound_volume':return volume;
+    case 'set_sound_volume':volume=args.volume;return;
     case 'set_sound':sound=args.enabled;return;
     case 'shortcut_verified':return shortcut;
     case 'arm_shortcut':shortcut=false;return;
@@ -114,9 +116,12 @@ try{
  assert.equal(await integrated.locator('.settings-group').count(),1);
  await integrated.getByRole('button',{name:'General',exact:true}).click();
  assert.equal(await integrated.getByRole('button',{name:/Preview .* sound/}).count(),5);
- await integrated.getByRole('button',{name:'Mechanical',exact:true}).click();
+ await integrated.getByRole('button',{name:/Hover sound:/}).click();
+ await integrated.getByRole('option',{name:'Mechanical',exact:true}).click();
  assert.equal(await integrated.evaluate(()=>localStorage.getItem('superflow.hoverCue')),'mech');
- assert.equal(await integrated.getByRole('button',{name:'Mechanical',exact:true}).getAttribute('aria-pressed'),'true');
+ assert.equal(await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).getAttribute('aria-expanded'),'false');
+ const volumeSlider=integrated.getByRole('slider',{name:'Interface volume'});await volumeSlider.focus();await volumeSlider.press('Home');await volumeSlider.press('ArrowRight');assert.equal(await volumeSlider.inputValue(),'1');await volumeSlider.press('End');assert.equal(await volumeSlider.inputValue(),'100');
+ await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).press('ArrowDown');await integrated.getByRole('option',{name:'Mechanical'}).press('Escape');assert.equal(await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).getAttribute('aria-expanded'),'false');
  await integrated.getByRole('button',{name:'Preview click sound'}).click();
  await integrated.evaluate(()=>window.__test.update({phase:'recording',level:.1}));
  await integrated.evaluate(()=>window.__test.update({phase:'complete',milestone:1000,insertion:'saved',level:0}));

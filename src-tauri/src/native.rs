@@ -11,7 +11,7 @@ unsafe extern "C"{
  fn superflow_insert(target:i32,text:*const std::ffi::c_char)->i32;
  fn superflow_verify_insert()->i32;
  fn superflow_notch(phase:i32,level:f32);
- fn superflow_feedback(data:*const u8,len:usize);
+ fn superflow_feedback(data:*const u8,len:usize,volume:f32);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
 extern "C" fn hotkey(down:i32,target:i32){
@@ -28,7 +28,7 @@ extern "C" fn hotkey(down:i32,target:i32){
   let r=r.clone();
   if down==1{
    if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){
-    #[cfg(target_os="macos")] unsafe{superflow_feedback(std::ptr::null(),0)}
+    #[cfg(target_os="macos")] unsafe{superflow_feedback(std::ptr::null(),0,0.)}
     match r.start(crate::session::Purpose::External(target)){Ok(())=>OWNS.store(true,Ordering::Release),Err(e)=>r.report_error(e)}
    }
   }else if OWNS.swap(false,Ordering::AcqRel){let _=r.stop();}
@@ -62,10 +62,11 @@ pub fn notch(app:&AppHandle,seq:u64,phase:i32,level:f32){
  static PHASE:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(0);
  if seq>LAST.load(Ordering::Relaxed){LAST.store(seq,Ordering::Relaxed);let previous=PHASE.swap(phase,Ordering::Relaxed);unsafe{superflow_notch(phase,level)}
  if phase!=previous{
-  if phase==1||phase==5{unsafe{superflow_feedback(std::ptr::null(),0)}}
+  if phase==1||phase==5{unsafe{superflow_feedback(std::ptr::null(),0,0.)}}
   else if [4,7].contains(&phase)&&RUNTIME.get().is_some_and(|r|r.store.setting("sound").is_ok_and(|v|v.as_deref()!=Some("false"))){
    let bytes:&[u8]=if phase==4{include_bytes!("../../web/sounds/control-invalid.wav")}else{include_bytes!("../../web/sounds/confirm-choice.wav")};
-   unsafe{superflow_feedback(bytes.as_ptr(),bytes.len())}
+   let volume=RUNTIME.get().and_then(|r|r.store.setting("sound_volume").ok().flatten()).and_then(|s|s.parse::<u8>().ok()).unwrap_or(100).min(100) as f32/100.;
+   if volume>0.{unsafe{superflow_feedback(bytes.as_ptr(),bytes.len(),volume)}}
   }
  }
  }});}
@@ -99,6 +100,6 @@ pub fn make_wave(dir:&std::path::Path,samples:u64,path:&std::path::Path)->R<()>{
 }
 
 pub fn stop_feedback(app:&AppHandle){
- #[cfg(target_os="macos")] if let Err(e)=app.run_on_main_thread(||unsafe{superflow_feedback(std::ptr::null(),0)}){eprintln!("Stop feedback: {e}")}
+ #[cfg(target_os="macos")] if let Err(e)=app.run_on_main_thread(||unsafe{superflow_feedback(std::ptr::null(),0,0.)}){eprintln!("Stop feedback: {e}")}
  #[cfg(not(target_os="macos"))] let _=app;
 }

@@ -2,7 +2,8 @@
 const files={done:'confirm-choice',needs:'control-invalid'};
 const cues=new Set(['classic','select','mech','done','needs']);
 let context=null,enabled=false,blocked=false,playing=null,serial=0,priority=0,pendingRank=0;
-const buffers=new Map();
+const buffers=new Map();let volume=1;
+export function setVolume(value){volume=Math.max(0,Math.min(100,value))/100;if(volume===0)silence()}
 export function blockSound(value){blocked=value;if(blocked)silence()}
 export function setSound(value){enabled=Boolean(value);if(!enabled)silence()}
 function silence(){serial++;if(playing){playing.stop();playing=null}priority=0;pendingRank=0}
@@ -40,7 +41,7 @@ export async function playSound(id,{preview=false,hover=false}={}){
   const ctx=await prepare(),buffer=await bufferFor(ctx,id);
   if(request!==serial||blocked||(!enabled&&!preview)||ctx.state!=='running'||(playing&&rank<priority))return;
   if(playing)playing.stop();
-  const source=ctx.createBufferSource(),gain=ctx.createGain();source.buffer=buffer;gain.gain.value=hover ? .25 : files[id] ? .65 : 1;source.connect(gain).connect(ctx.destination);playing=source;priority=rank;
+  const source=ctx.createBufferSource(),gain=ctx.createGain();source.buffer=buffer;gain.gain.value=volume*(hover ? .25 : files[id] ? .65 : 1);source.connect(gain).connect(ctx.destination);playing=source;priority=rank;
   source.onended=()=>{if(playing===source){playing=null;priority=0}source.disconnect();gain.disconnect()};source.start();
  }catch(e){if(preview)throw e;console.warn('Interface sound unavailable',e)}finally{if(request===serial)pendingRank=0}
 }

@@ -1,7 +1,8 @@
 import {mountArt} from './art.js';
-import {playSound,setSound,blockSound,unlockSound} from './sound.js';
+import {playSound,setSound,blockSound,unlockSound,setVolume} from './sound.js';
 import {meter} from './waveform.js';
 import {pixelIcon} from './icons.js';
+import {scrubber,picker} from './controls.js';
 const native=window.__TAURI__;
 const invoke=native?.core?.invoke;
 const $=id=>document.getElementById(id);
@@ -12,6 +13,7 @@ let settingsTab='General';
 let pendingPermission=null,permissionNotice='';
 let hoverCue='classic';try{if(localStorage.getItem('superflow.hoverCue')==='mech')hoverCue='mech'}catch{}
 let lastHover=-Infinity;
+let soundVolume=100,volumeSaved=100,volumeWriting=false,volumeWanted=null;
 let soundEnabled=false,shortcutPassed=false,shortcutArmed=false;
 let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[],toastAnimation=null;
 const art=mountArt($('art'));
@@ -170,10 +172,16 @@ function renderPage(){
  }
  if(page==='Settings'){
   const tabs=el('div','','settings-tabs');tabs.setAttribute('aria-label','Settings categories');for(const name of ['General','Engine','Dictionary']){const tab=btn(name,()=>{if(settingsTab===name)return;settingsTab=name;renderPage();$('page').scrollTop=0;document.querySelector('.settings-tabs [aria-pressed=true]')?.focus()},'');tab.setAttribute('aria-pressed',String(settingsTab===name));tabs.append(tab)}main.append(tabs);
-  const soundRow=el('div','','permission');soundRow.append(el('span','Interface sounds'));const sound=btn(soundEnabled?'On':'Off',async()=>{try{const value=!soundEnabled;await call('set_sound',{enabled:value});soundEnabled=value;setSound(value);sound.textContent=value?'On':'Off';sound.setAttribute('aria-pressed',String(value));if(value)void playSound('classic')}catch(e){toast(formatError(e),true)}});sound.setAttribute('aria-pressed',String(soundEnabled));soundRow.append(sound);const group=(title,...children)=>{const section=el('section','','settings-group');section.append(el('h2',title),...children);const tab=title==='Dictionary'?'Dictionary':title==='Local engine'?'Engine':'General';if(tab===settingsTab)main.append(section);return section};group('Permissions',permissionRows());const preview=el('div','','sound-previews');for(const [id,label] of [['classic','Click'],['select','Select'],['mech','Mechanical'],['done','Done'],['needs','Needs you']]){const b=btn(label,async()=>{if(active()||processing()){toast('Finish recording to preview sounds');return}b.disabled=true;try{await playSound(id,{preview:true})}catch(e){toast(formatError(e),true)}finally{b.disabled=false}});b.classList.add('sound-preview');b.prepend(pixelIcon('play'));b.setAttribute('aria-label','Preview '+label.toLowerCase()+' sound');preview.append(b)}const hoverRow=el('div','','permission');hoverRow.append(el('span','Hover sound'));const choices=el('div','','hover-choices');for(const [id,label] of [['classic','Classic'],['mech','Mechanical']]){const b=btn(label,()=>{hoverCue=id;try{localStorage.setItem('superflow.hoverCue',id)}catch{};for(const item of choices.children)item.setAttribute('aria-pressed',String(item===b));void playSound(id,{preview:true,hover:true})});b.setAttribute('aria-pressed',String(hoverCue===id));choices.append(b)}hoverRow.append(choices);group('Sound',soundRow,hoverRow,preview);
+  const soundRow=el('div','','permission');soundRow.append(el('span','Interface sounds'));const sound=btn(soundEnabled?'On':'Off',async()=>{try{const value=!soundEnabled;await call('set_sound',{enabled:value});soundEnabled=value;setSound(value);sound.textContent=value?'On':'Off';sound.setAttribute('aria-pressed',String(value));if(value)void playSound('classic')}catch(e){toast(formatError(e),true)}});sound.setAttribute('aria-pressed',String(soundEnabled));soundRow.append(sound);const group=(title,...children)=>{const section=el('section','','settings-group');section.append(el('h2',title),...children);const tab=title==='Dictionary'?'Dictionary':title==='Local engine'?'Engine':'General';if(tab===settingsTab)main.append(section);return section};group('Permissions',permissionRows());const preview=el('div','','sound-previews');for(const [id,label] of [['classic','Click'],['select','Select'],['mech','Mechanical'],['done','Done'],['needs','Needs you']]){const b=btn(label,async()=>{if(active()||processing()){toast('Finish recording to preview sounds');return}b.disabled=true;try{await playSound(id,{preview:true})}catch(e){toast(formatError(e),true)}finally{b.disabled=false}});b.classList.add('sound-preview');b.prepend(pixelIcon('play'));b.setAttribute('aria-label','Preview '+label.toLowerCase()+' sound');preview.append(b)}const hoverRow=el('div','','permission');hoverRow.append(el('span','Hover sound'));hoverRow.append(picker({label:'Hover sound',value:hoverCue,options:[{id:'classic',label:'Classic'},{id:'mech',label:'Mechanical'}],onChange:id=>{hoverCue=id;try{localStorage.setItem('superflow.hoverCue',id)}catch{};void playSound(id,{preview:true,hover:true})}}));
+ const volume=scrubber({label:'Interface volume',value:soundVolume,onInput:v=>{soundVolume=v;setVolume(v)},onCommit:(v,paint)=>{volumeWanted={v,paint};void saveVolume()}});
+ group('Sound',soundRow,hoverRow,volume.root,preview);
   const engine=el('div','','permission');const engineLabel=el('span',runtime.engine==='ready'?'Models ready':runtime.engine);engineLabel.id='settings-engine';const prepare=btn('Prepare',async()=>{try{await call('prepare_models')}catch(e){toast(formatError(e),true)}});prepare.id='settings-prepare';prepare.disabled=['ready','preparing'].includes(runtime.engine);engine.append(engineLabel,prepare);const legacy=el('div','','permission');legacy.append(el('span','Superflow 2 history'),el('span','Checking…','detail'));group('Local engine',engine,legacy);if(settingsTab==='Engine')call('legacy_status').then(v=>legacy.lastChild.textContent=({complete:'Imported',failed:'Import failed · originals safe',not_found:'Not found'})[v]||v).catch(e=>legacy.lastChild.textContent=formatError(e));group('Shortcut',el('div','⌃  ⌥  Space','key'));const words=group('Dictionary');
   const form=el('form','','field-row'),spoken=el('input'),canonical=el('input');spoken.placeholder='Spoken phrase';canonical.placeholder='Preferred spelling';spoken.required=canonical.required=true;spoken.maxLength=canonical.maxLength=128;spoken.setAttribute('aria-label','Spoken phrase');canonical.setAttribute('aria-label','Preferred spelling');const add=el('button','Add','primary');add.type='submit';form.append(spoken,canonical,add);form.addEventListener('submit',async e=>{e.preventDefault();add.disabled=true;try{await call('add_word',{spoken:spoken.value,canonical:canonical.value});form.reset();await loadDictionary();toast('Term saved')}catch(e){toast(formatError(e),true)}finally{add.disabled=false}});words.append(form);const list=el('div','','row-list');list.id='dictionary';words.append(list);if(settingsTab==='Dictionary')void loadDictionary();if(settingsTab==='General')void refresh()
  }
+}
+async function saveVolume(){
+ if(volumeWriting)return;volumeWriting=true;
+ try{while(volumeWanted){const {v,paint}=volumeWanted;volumeWanted=null;try{await call('set_sound_volume',{volume:v});volumeSaved=v}catch(e){if(!volumeWanted){soundVolume=volumeSaved;setVolume(volumeSaved);paint(volumeSaved)}toast(formatError(e),true)}}}finally{volumeWriting=false}
 }
 async function loadStats(){try{const [count]=await call('stats');if($('figure'))$('figure').textContent=String(count)}catch(e){toast(formatError(e),true)}}
 async function copy(text){try{await call('copy_text',{text});toast('Copied')}catch(e){toast(formatError(e),true)}}
@@ -199,3 +207,5 @@ if(invoke){
 }
 
 if(invoke)call('sound_enabled').then(value=>{soundEnabled=value;setSound(value)}).catch(e=>console.warn(formatError(e)));
+
+if(invoke)call('sound_volume').then(v=>{if(!volumeWriting&&!volumeWanted){soundVolume=volumeSaved=v;setVolume(v);const input=document.querySelector('.pixel-scrubber input');if(input){input.value=String(v);input.dispatchEvent(new Event('input'))}}}).catch(e=>console.warn(formatError(e)));

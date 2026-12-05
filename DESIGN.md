@@ -18,3 +18,6 @@ Standard cursor pack from design-taste-skills/custom-cursor.html (24 CSS px, sca
 
 ## Glyph refinement
 Replace the upward-pointing milestone symbol with a broad rounded pixel document with horizontal text lines; use one shared visual grid for app and native status states. Wordmark is a balanced horizontal four-bar voice mark. Terminal notch states replace the inactive recording waveform with a semantic glyph (document, completion, attention); waveform only while recording. No generic check badge or decorative icon container. Retain Standard cursors, blue palette, inner shadows and existing audio behavior.
+
+## Custom controls
+See [MACOS-UI-VS-CUSTOM-UI.md](MACOS-UI-VS-CUSTOM-UI.md). Visible product controls use custom materials and Standard cursor assets; preserve native range semantics, text editing and permission boundaries. Pixel scrubber and custom hover picker are used in General settings, with one persisted interface volume.

@@ -370,10 +370,10 @@ import AVFoundation
 private var playback: AVAudioPlayer?
 private var feedbackPlayer: AVAudioPlayer?
 @_cdecl("superflow_feedback")
-public func playFeedback(_ bytes: UnsafePointer<UInt8>?, _ length: Int) {
+public func playFeedback(_ bytes: UnsafePointer<UInt8>?, _ length: Int, _ volume: Float) {
     feedbackPlayer?.stop();feedbackPlayer=nil
     guard let bytes,length>0 else{return}
-    do {let player=try AVAudioPlayer(data:Data(bytes:bytes,count:length));player.volume=0.65;feedbackPlayer=player;if !player.play(){NSLog("Superflow feedback could not play")}}catch{NSLog("Superflow feedback unavailable: %@",error.localizedDescription)}
+    do {let player=try AVAudioPlayer(data:Data(bytes:bytes,count:length));player.volume=0.65*max(0,min(1,volume));feedbackPlayer=player;if !player.play(){NSLog("Superflow feedback could not play")}}catch{NSLog("Superflow feedback unavailable: %@",error.localizedDescription)}
 }
 @_cdecl("superflow_play")
 public func playAudio(_ path: UnsafePointer<CChar>?) -> Int32 {
