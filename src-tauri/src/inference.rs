@@ -41,6 +41,13 @@ impl Engine{
   Ok((text,consumed))
  }
  pub fn cleanup(&self,input:&str)->R<String>{
+  let deadline=Instant::now()+Duration::from_secs(180);
+  let parts=crate::normalization::cleanup_groups(input)?;
+  let mut cleaned=Vec::with_capacity(parts.len());
+  for part in parts{if Instant::now()>=deadline{return Err("Cleanup deadline exceeded; original retained".into())}let text=self.cleanup_group(part,deadline)?;cleaned.push(crate::normalization::inspect(part,&text)?);}
+  Ok(cleaned.join("\n\n"))
+ }
+ fn cleanup_group(&self,input:&str,deadline:Instant)->R<String>{
   let prompt=format!("<|im_start|>system\nYou are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.<|im_end|>\n<|im_start|>user\n[Styling: semi-formal] [Structure: prose] [Context: general]\n{input}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
   if input.contains("<|im_")||input.contains("<think>"){return Err("Transcript contains reserved model control tokens".into())}
   let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),true,true);
@@ -51,7 +58,7 @@ impl Engine{
   ctx.decode(&mut batch).map_err(err)?;let mut sampler=LlamaSampler::greedy();let mut bytes=Vec::new();let start=Instant::now();
   let limit=(4096-tokens.len()).min(1024);
   for i in 0..limit{
-   if start.elapsed()>Duration::from_secs(90){return Err("S1 cleanup deadline exceeded".into())}
+   if start.elapsed()>Duration::from_secs(90)||Instant::now()>=deadline{return Err("S1 cleanup deadline exceeded".into())}
    let t=sampler.sample(&ctx,batch.n_tokens()-1);sampler.accept(t);
    if vocab.is_eog(t){return String::from_utf8(bytes).map_err(err)}
    bytes.extend(vocab.token_to_piece(t,false,None));batch.clear();batch.add(t,(tokens.len()+i)as i32,&[0],true).map_err(err)?;ctx.decode(&mut batch).map_err(err)?;

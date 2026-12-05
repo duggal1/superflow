@@ -32,15 +32,18 @@ fn cardinal(phrase:&str)->Option<String>{
 fn normalize_quantities(text:&str)->String{
  static Q:OnceLock<Regex>=OnceLock::new();static V:OnceLock<Regex>=OnceLock::new();
  const N:&str=r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
- let pattern=||format!(r"{N}(?:[ -]+{N}){{0,18}}");
+ const START:&str=r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
+ let pattern=||format!(r"{START}(?:[ -]+{N}){{0,18}}");
+ let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({START}(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?(?: point(?: (?:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)?)\b")).unwrap());
+ let text=v.replace_all(text,|c:&regex::Captures|match cardinal(&c[2].to_lowercase()){Some(n)=>format!("{}{}{n}",&c[1],if c[1].eq_ignore_ascii_case("GPT"){"-"}else{" "}),None=>c[0].to_owned()}).into_owned();
+ let text=text.as_str();
  let q=Q.get_or_init(||Regex::new(&format!(r"(?i)\b({})(?:\s+to\s+({}))?\s+(frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilometers?|meters?|watts?|volts?|gigahertz|ghz|mhz)\b",pattern(),pattern())).unwrap());
  let s=q.replace_all(text,|c:&regex::Captures|{
  let Some(n)=cardinal(&c[1].to_lowercase())else{return c[0].to_owned()};
  let n=if let Some(end)=c.get(2){let Some(end)=cardinal(&end.as_str().to_lowercase())else{return c[0].to_owned()};format!("{n}–{end}")}else{n};
  let u=c[3].to_lowercase();match u.as_str(){"dollar"|"dollars"=>format!("{}{}","$",n),"euro"|"euros"=>format!("€{n}"),"rupee"|"rupees"=>format!("₹{n}"),"percent"|"per cent"=>format!("{n}%"),"fps"|"frames per second"=>format!("{n} FPS"),"gigabyte"|"gigabytes"|"gb"=>format!("{n} GB"),"megabyte"|"megabytes"|"mb"=>format!("{n} MB"),"kilobyte"|"kilobytes"|"kb"=>format!("{n} KB"),"terabyte"|"terabytes"|"tb"=>format!("{n} TB"),"ghz"|"gigahertz"=>format!("{n} GHz"),"mhz"=>format!("{n} MHz"),_=>format!("{n} {u}")}
  }).into_owned();
- let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({})\b",pattern())).unwrap());
- v.replace_all(&s,|c:&regex::Captures|match cardinal(&c[2].to_lowercase()){Some(n)=>format!("{}{}{n}",&c[1],if c[1].eq_ignore_ascii_case("GPT"){"-"}else{" "}),None=>c[0].to_owned()}).into_owned()
+ s
 }
 fn apply_catalog(text:&str)->R<String>{
  static LEX:OnceLock<Result<(Regex,HashMap<String,String>),String>>=OnceLock::new();
@@ -72,3 +75,21 @@ pub fn inspect(input:&str,output:&str)->R<String>{
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn idempotent_lists(){let x="1. Next.js 16.5\n2. 120 FPS";assert_eq!(format(&format(x)),x);assert_eq!(inspect(x,x).unwrap(),x);assert!(inspect(x,"1. Next.js 16.4").is_err());}#[test]fn numbers_are_contextual(){assert_eq!(normalize_quantities("twenty five milliseconds and six gigabytes"),"25 milliseconds and 6 GB");assert_eq!(normalize_quantities("twenty to thirty milliseconds"),"20–30 milliseconds");assert_eq!(normalize_quantities("I have one thing"),"I have one thing");assert_eq!(normalize_quantities("fifteen dollars"),"$15");}
 #[test]fn literals(){let x=basic("Use next js sixteen point five and one hundred twenty fps",&[]).unwrap();assert_eq!(x,"Use Next.js 16.5 and 120 FPS");assert_eq!(basic(&x,&[]).unwrap(),x);}}
+
+pub fn cleanup_groups(input:&str)->R<Vec<&str>>{
+ // Prefer complete paragraph/sentence boundaries. Reject indivisible oversized text
+ // instead of cutting a protected literal or sending overlapping words to the model.
+ const MAX_BYTES:usize=2200;const MAX_GROUPS:usize=48;
+ if input.is_empty(){return Err("No text to clean".into())}
+ let mut groups=Vec::new();let mut remaining=input.trim();
+ while remaining.len()>MAX_BYTES{
+  let mut end=MAX_BYTES;while !remaining.is_char_boundary(end){end-=1}
+  let prefix=&remaining[..end];
+  let cut=prefix.rfind("\n\n").map(|i|i+2).or_else(||prefix.rmatch_indices(". ").next().map(|(i,_)|i+2)).or_else(||prefix.rmatch_indices("? ").next().map(|(i,_)|i+2)).or_else(||prefix.rmatch_indices("! ").next().map(|(i,_)|i+2)).ok_or("Long dictation has no safe cleanup boundary")?;
+  let (head,tail)=remaining.split_at(cut);groups.push(head.trim());remaining=tail.trim_start();
+  if groups.len()>=MAX_GROUPS{return Err("Dictation exceeds cleanup group limit".into())}
+ }
+ if !remaining.is_empty(){groups.push(remaining)}
+ Ok(groups)
+}
+#[cfg(test)]mod group_tests{use super::*;#[test]fn nonoverlapping_groups(){let sentence="This is a complete sentence with words. ";let s=sentence.repeat(170);let groups=cleanup_groups(&s).unwrap();assert!(groups.len()>1);assert_eq!(groups.join(" "),s.trim());assert!(cleanup_groups(&"x".repeat(2300)).is_err());}}

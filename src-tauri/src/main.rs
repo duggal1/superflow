@@ -49,9 +49,10 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]fn add_word(runtime:State<'_,Arc<Runtime>>,spoken:String,canonical:String)->Result<(),AppError>{command(runtime.store.add_word(&spoken,&canonical))}
 #[tauri::command]fn sound_enabled(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("sound").map(|v|v.as_deref()!=Some("false")))}
 #[tauri::command]fn set_sound(runtime:State<'_,Arc<Runtime>>,enabled:bool)->Result<(),AppError>{command(runtime.store.set("sound",if enabled{"true"}else{"false"}))}
+#[tauri::command]fn legacy_status(runtime:State<'_,Arc<Runtime>>)->Result<String,AppError>{command(runtime.store.setting("legacy_import").map(|v|v.unwrap_or_else(||"not_found".into())))}
 fn main(){
  tauri::Builder::default().setup(|app|{
   let root=app.path().app_data_dir()?;let runtime=Runtime::new(root,app.handle().clone()).map_err(std::io::Error::other)?;
   app.manage(runtime.clone());native::register(app.handle(),runtime).map_err(std::io::Error::other)?;Ok(())
- }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session,remove_word,sound_enabled,set_sound]).run(tauri::generate_context!()).expect("Superflow runtime failed");
+ }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session,remove_word,sound_enabled,set_sound,legacy_status]).run(tauri::generate_context!()).expect("Superflow runtime failed");
 }
