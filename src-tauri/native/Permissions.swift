@@ -56,6 +56,7 @@ private var localMonitor: Any?
 private var focusAtStart: AXUIElement?
 private var focusPID: pid_t = 0
 private var pendingRestore: (() -> Void)?
+private var restoreGeneration: UInt64 = 0
 private var notch: NSPanel?
 private var notchView: PixelNotchView?
 private var keyHeld = false
@@ -131,9 +132,13 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     let ownChange = board.changeCount
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, !IsSecureEventInputEnabled() else { restore(ownChange); return 2 }
     down.postToPid(target); up.postToPid(target)
+    restoreGeneration &+= 1
+    let generation = restoreGeneration
     pendingRestore = { restore(ownChange) }
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-        if board.changeCount == ownChange { restore(ownChange) }
+        guard generation == restoreGeneration else { return }
+        pendingRestore?()
+        pendingRestore = nil
     }
     // A successfully posted chord is not proof of delivery. Never retry it.
     return 1
@@ -156,7 +161,7 @@ private final class PixelNotchView: NSView {
             let h = max(1, min(5, Int(amplitude * 28 * envelope)))
             for j in 0..<h {
                 let y = bounds.midY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
-                NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width).fill()
+                NSRectFill(NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width))
             }
         }
         let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
@@ -193,7 +198,10 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
 }
 @_cdecl("superflow_install_hotkey")
 public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) -> Void) -> Int32 {
-    if hotkeyMonitor != nil { return 1 }
+    guard CGPreflightListenEventAccess(), IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted else { return 0 }
+    if let hotkeyMonitor { NSEvent.removeMonitor(hotkeyMonitor) }
+    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    hotkeyMonitor = nil; localMonitor = nil; keyHeld = false
     let handler: (NSEvent) -> Void = { event in
         guard event.keyCode == 49 else { return }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)

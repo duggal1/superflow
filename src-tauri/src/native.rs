@@ -9,20 +9,17 @@ unsafe extern "C"{
  fn superflow_notch(phase:i32,level:f32);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
-extern "C" fn hotkey(down:i32,target:i32){if let Some(r)=RUNTIME.get(){let r=r.clone();if down==1{if target!=0{if let Err(e)=r.start(false,target){r.report_error(e)}}}else if let Err(e)=r.stop(){if r.snapshot().is_ok_and(|s|s.phase=="recording"){r.report_error(e)}}}}
+extern "C" fn hotkey(down:i32,target:i32){if let Some(r)=RUNTIME.get(){let r=r.clone();if down==1{if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){if let Err(e)=r.start(crate::session::Purpose::External(target)){r.report_error(e)}}}else if let Err(e)=r.stop(){if r.snapshot().is_ok_and(|s|s.phase=="recording"){r.report_error(e)}}}}
 pub fn register(app:&AppHandle,runtime:Arc<crate::session::Runtime>)->R<()> {
  RUNTIME.set(runtime).map_err(|_|"Runtime already registered".to_string())?;
- refresh_hotkey(app)
+ if crate::state(2)=="granted" {let app=app.clone();std::thread::spawn(move||{if let Err(e)=refresh_hotkey(&app){if let Some(r)=RUNTIME.get(){r.report_error(e)}}});}
+ Ok(())
 }
 pub fn refresh_hotkey(app:&AppHandle)->R<()>{
  #[cfg(target_os="macos")]
- {app.run_on_main_thread(||{if unsafe{superflow_install_hotkey(hotkey)}==0{if let Some(r)=RUNTIME.get(){r.report_error("Global shortcut could not register".into())}}}).map_err(err)?;}
+ {let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_install_hotkey(hotkey)});}).map_err(err)?;if rx.recv_timeout(Duration::from_secs(3)).map_err(err)?!=1{return Err("Global shortcut could not register".into())}}
  #[cfg(not(target_os="macos"))] let _=app;
  Ok(())
-}
-pub fn target(app:&AppHandle)->R<i32>{
- #[cfg(target_os="macos")]{let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_target()});}).map_err(err)?;rx.recv_timeout(Duration::from_secs(3)).map_err(err)}
- #[cfg(not(target_os="macos"))]{let _=app;Ok(0)}
 }
 pub fn insert(app:&AppHandle,target:i32,text:&str)->R<String>{
  #[cfg(target_os="macos")]{let text=CString::new(text).map_err(err)?;let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_insert(target,text.as_ptr())});}).map_err(err)?;
@@ -30,9 +27,9 @@ pub fn insert(app:&AppHandle,target:i32,text:&str)->R<String>{
  Ok(match code{0=>"confirmed",1=>"posted_unverified",2=>"blocked",_=>"failed_before_delivery"}.into())}
  #[cfg(not(target_os="macos"))]{let _=(app,target,text);Ok("blocked".into())}
 }
-pub fn notch(app:&AppHandle,phase:i32,level:f32){
- #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||unsafe{superflow_notch(phase,level)});}
- #[cfg(not(target_os="macos"))] let _=(app,phase,level);
+pub fn notch(app:&AppHandle,seq:u64,phase:i32,level:f32){
+ #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||{static LAST:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);if seq>LAST.load(std::sync::atomic::Ordering::Relaxed){LAST.store(seq,std::sync::atomic::Ordering::Relaxed);unsafe{superflow_notch(phase,level)}}});}
+ #[cfg(not(target_os="macos"))] let _=(app,seq,phase,level);
 }
 
 #[cfg(target_os="macos")]

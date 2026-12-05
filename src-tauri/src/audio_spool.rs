@@ -136,3 +136,47 @@ mod raw_tests{
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+// Rebuild conditioned PCM from the maximal complete original packet prefix.
+// The raw journal is never edited. A torn packet cannot silently become speech.
+pub fn reconstruct(dir:&Path)->Result<u64,String>{
+    use std::io::BufWriter;
+    let end=raw_prefix(dir)?;
+    if end==0{return Err("No complete raw audio packets".into())}
+    let mut reader=RawReader::open(dir,end)?;
+    let tmp=dir.join("audio.rebuild.tmp");
+    let mut output=BufWriter::new(File::create(&tmp).map_err(err)?);
+    let mut pipeline=crate::audio::Pipeline::default();
+    let mut samples=0u64;
+    let mut conditioned=Vec::new();
+    while let Some((mut block,rate))=reader.next_packet()?{
+        conditioned.clear();
+        pipeline.process(&mut block,rate,&mut conditioned);
+        for value in &conditioned{output.write_all(&value.to_le_bytes()).map_err(err)?}
+        samples=samples.checked_add(conditioned.len() as u64).ok_or("Audio count overflow")?;
+    }
+    output.flush().map_err(err)?;
+    output.get_ref().sync_all().map_err(err)?;
+    drop(output);
+    std::fs::rename(&tmp,dir.join("audio.asr.f32le")).map_err(err)?;
+    crate::storage::atomic(&dir.join("audio.checkpoint.json"),&serde_json::to_vec(&serde_json::json!({"samples":samples,"source_bytes":end,"rate":16000})).map_err(err)?)?;
+    Ok(samples)
+}
+#[cfg(test)]
+mod replay_tests{
+ use super::*;
+ #[test]fn replay_ignores_torn_tail_and_is_idempotent(){
+  let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());std::fs::create_dir(&dir).unwrap();
+  let mut spool=Spool::create(&dir).unwrap();
+  let data=vec![0.01;4800];
+  spool.append_source(&data,48000.,0.).unwrap();
+  drop(spool);
+  let mut file=OpenOptions::new().append(true).open(dir.join("audio.source.pcm")).unwrap();file.write_all(&[1,2,3]).unwrap();drop(file);
+  assert_eq!(reconstruct(&dir).unwrap(),1600);
+  let bytes=std::fs::read(dir.join("audio.asr.f32le")).unwrap();
+  assert_eq!(reconstruct(&dir).unwrap(),1600);
+  assert_eq!(bytes,std::fs::read(dir.join("audio.asr.f32le")).unwrap());
+  assert_eq!(checkpoint(&dir).unwrap(),1600);
+  std::fs::remove_dir_all(dir).unwrap();
+ }
+}
