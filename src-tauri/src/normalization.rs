@@ -32,15 +32,18 @@ fn cardinal(phrase:&str)->Option<String>{
 fn normalize_quantities(text:&str)->String{
  static Q:OnceLock<Regex>=OnceLock::new();static V:OnceLock<Regex>=OnceLock::new();
  const N:&str=r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
- let pattern=||format!(r"{N}(?:[ -]+{N}){{0,18}}");
+ const START:&str=r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
+ let pattern=||format!(r"{START}(?:[ -]+{N}){{0,18}}");
+ let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({START}(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?(?: point(?: (?:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)?)\b")).unwrap());
+ let text=v.replace_all(text,|c:&regex::Captures|match cardinal(&c[2].to_lowercase()){Some(n)=>format!("{}{}{n}",&c[1],if c[1].eq_ignore_ascii_case("GPT"){"-"}else{" "}),None=>c[0].to_owned()}).into_owned();
+ let text=text.as_str();
  let q=Q.get_or_init(||Regex::new(&format!(r"(?i)\b({})(?:\s+to\s+({}))?\s+(frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilometers?|meters?|watts?|volts?|gigahertz|ghz|mhz)\b",pattern(),pattern())).unwrap());
  let s=q.replace_all(text,|c:&regex::Captures|{
  let Some(n)=cardinal(&c[1].to_lowercase())else{return c[0].to_owned()};
  let n=if let Some(end)=c.get(2){let Some(end)=cardinal(&end.as_str().to_lowercase())else{return c[0].to_owned()};format!("{n}–{end}")}else{n};
  let u=c[3].to_lowercase();match u.as_str(){"dollar"|"dollars"=>format!("{}{}","$",n),"euro"|"euros"=>format!("€{n}"),"rupee"|"rupees"=>format!("₹{n}"),"percent"|"per cent"=>format!("{n}%"),"fps"|"frames per second"=>format!("{n} FPS"),"gigabyte"|"gigabytes"|"gb"=>format!("{n} GB"),"megabyte"|"megabytes"|"mb"=>format!("{n} MB"),"kilobyte"|"kilobytes"|"kb"=>format!("{n} KB"),"terabyte"|"terabytes"|"tb"=>format!("{n} TB"),"ghz"|"gigahertz"=>format!("{n} GHz"),"mhz"=>format!("{n} MHz"),_=>format!("{n} {u}")}
  }).into_owned();
- let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({})\b",pattern())).unwrap());
- v.replace_all(&s,|c:&regex::Captures|match cardinal(&c[2].to_lowercase()){Some(n)=>format!("{}{}{n}",&c[1],if c[1].eq_ignore_ascii_case("GPT"){"-"}else{" "}),None=>c[0].to_owned()}).into_owned()
+ s
 }
 fn apply_catalog(text:&str)->R<String>{
  static LEX:OnceLock<Result<(Regex,HashMap<String,String>),String>>=OnceLock::new();
