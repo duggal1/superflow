@@ -7,7 +7,7 @@ const $=id=>document.getElementById(id);
 const shell=document.querySelector('.shell'),content=$('content'),next=$('next'),back=$('back'),status=$('status'),progress=$('progress'),workspace=$('workspace');
 const permissions=[['microphone','Microphone','Capture your voice'],['accessibility','Accessibility','Insert your words'],['inputMonitoring','Input monitoring','Listen for your shortcut']];
 const titles=['Speak.\nIt types.','Make it yours.','Your local engine.','One shortcut.','Try your voice.','Make words flow.'];
-let soundEnabled=true;
+let soundEnabled=true,shortcutPassed=false,shortcutArmed=false;
 let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[];
 const art=mountArt($('art'));
 const active=()=>['starting','recording'].includes(runtime.phase);
@@ -46,19 +46,23 @@ function renderSetup(animate=false){
   next.textContent=runtime.engine==='ready'?'Continue':runtime.engine==='preparing'?'Preparing…':runtime.engine==='failed'?'Try again':'Download models';
   next.disabled=busy||runtime.engine==='preparing'||!invoke;updateTransfer()
  }
- if(step===3){content.append(el('p','Hold to speak. Release to insert.','intro'),el('div','⌃  ⌥  Space','key'));next.textContent='Continue'}
+ if(step===3){
+  content.append(el('p','Hold the shortcut, then release it.','intro'),el('div','⌃  ⌥  Space','key'));
+  const note=el('p',shortcutPassed?'Shortcut verified.':shortcutArmed?'Waiting for your shortcut…':'Test the system shortcut.','status-line');content.append(note);
+  next.textContent=shortcutPassed?'Continue':shortcutArmed?'Listening for shortcut…':'Test shortcut';next.disabled=busy||shortcutArmed||!invoke
+ }
  if(step===4){
   content.append(el('p','Speak a sentence to test the local engine.','intro'));appendMeter(content);
   const output=el('div',runtime.final_text||runtime.partial||'Your words will appear here.','practice-output');output.id='practice-output';output.setAttribute('aria-live','polite');content.append(output);
   next.textContent=active()?'Stop recording':processing()?'Cleaning…':practicePassed?'Continue':'Start recording';
   next.disabled=busy||processing()||!invoke||runtime.engine!=='ready'
  }
- if(step===5){content.append(el('p','Hold the shortcut in any app.','intro'),el('div','⌃  ⌥  Space','key'));next.textContent='Open Superflow';next.disabled=busy||!practicePassed||runtime.engine!=='ready'}
+ if(step===5){content.append(el('p','Hold the shortcut in any app.','intro'),el('div','⌃  ⌥  Space','key'));next.textContent='Open Superflow';next.disabled=busy||!practicePassed||runtime.engine!=='ready'||!shortcutPassed}
  if(animate){content.classList.remove('enter');requestAnimationFrame(()=>content.classList.add('enter'));h.focus({preventScroll:true});art.setScene(step%3)}
 }
 function updateTransfer(){
  const fill=$('transfer-fill'),label=$('transfer-label');if(!fill||!label)return;
- const ratio=runtime.total?Math.min(1,runtime.bytes/runtime.total):0;fill.style.transform='scaleX('+(runtime.engine==='ready'?1:ratio)+')';
+ const ratio=runtime.total?Math.min(1,runtime.bytes/runtime.total):0;fill.style.setProperty('--progress',String(runtime.engine==='ready'?1:ratio));fill.style.transform='scaleX('+(runtime.engine==='ready'?1:ratio)+')';
  label.textContent=runtime.engine==='ready'?'Models verified and loaded':runtime.engine==='preparing'?(runtime.total?runtime.model+' · '+Math.floor(runtime.bytes/1e6)+' / '+Math.ceil(runtime.total/1e6)+' MB':'Checking local models…'):runtime.error||'~961 MB download; local storage required';
 }
 async function refresh(){
@@ -79,9 +83,10 @@ async function advance(){
  if(busy)return;
  if(step===1&&!ready())return;
  if(step===2&&runtime.engine!=='ready'){try{await call('prepare_models');await refreshRuntime()}catch(e){say(formatError(e))}return}
+ if(step===3&&!shortcutPassed){busy=true;renderSetup();try{await call('arm_shortcut');shortcutArmed=true;say('Hold Control + Option + Space, then release.')}catch(e){say(formatError(e))}finally{busy=false;renderSetup()}return}
  if(step===4&&!practicePassed){await record();return}
  if(step===5){busy=true;renderSetup();try{await call('finish_setup');openWorkspace()}catch(e){say(formatError(e))}finally{busy=false;if(view==='setup')renderSetup()}return}
- stopWatch();step++;say('');renderSetup(true);if(step===1)await refresh()
+ stopWatch();step++;say('');renderSetup(true);if(step===1)await refresh();if(step===3){try{shortcutPassed=await call('shortcut_verified');renderSetup()}catch(e){say(formatError(e))}}
 }
 document.addEventListener('click',event=>{const b=event.target.closest('button');if(!b||b.disabled||active()||processing()||b.id==='record-button'||(step===4&&b===next))return;void playSound(b===back?'control-back':'click-light')});
 next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
@@ -99,7 +104,8 @@ function applySnapshot(s){
  }else{
   const live=$('live-status'),transcript=$('live-text');if(live)live.textContent=statusText();if(transcript)transcript.textContent=s.final_text||s.partial||'Your next dictation starts here.';
   const rec=$('record-button');if(rec){rec.textContent=active()?'Stop recording':processing()?'Processing…':'Record here';rec.disabled=processing()||s.engine!=='ready'}
-  if(old.phase!==s.phase&&['complete','failed'].includes(s.phase)){if(page==='Dashboard'||page==='History')void loadHistory();if(page==='Dashboard')void loadStats()}
+  const engine=$('settings-engine'),prepare=$('settings-prepare');if(engine)engine.textContent=s.engine==='ready'?'Models ready':s.engine==='preparing'?(s.model||'Preparing')+(s.total?' · '+Math.round(s.bytes/s.total*100)+'%':''):s.error||s.engine;if(prepare)prepare.disabled=['ready','preparing'].includes(s.engine);
+  if(old.phase!==s.phase&&['complete','failed'].includes(s.phase)){if(page==='Dashboard'||page==='History'){historyOffset=0;void loadHistory();}if(page==='Dashboard')void loadStats()}
  }
 }
 async function refreshRuntime(){try{applySnapshot(await call('snapshot'))}catch(e){say(formatError(e))}}
@@ -123,28 +129,29 @@ function renderPage(){
  }
  if(page==='Settings'){
   const soundRow=el('div','','permission');soundRow.append(el('span','Interface sounds'));const sound=btn(soundEnabled?'On':'Off',async()=>{try{const value=!soundEnabled;await call('set_sound',{enabled:value});soundEnabled=value;setSound(value);sound.textContent=value?'On':'Off';sound.setAttribute('aria-pressed',String(value));if(value)void playSound('click-light')}catch(e){toast(formatError(e))}});sound.setAttribute('aria-pressed',String(soundEnabled));soundRow.append(sound);main.append(el('h2','Permissions'),permissionRows(),el('h2','Sound'),soundRow,el('h2','Local engine'));
-  const engine=el('div','','permission');engine.append(el('span',runtime.engine==='ready'?'Models ready':runtime.engine),btn('Prepare',async()=>{try{await call('prepare_models');toast('Preparing local engine')}catch(e){toast(formatError(e))}}));main.append(engine,el('h2','Dictation shortcut'),el('div','⌃  ⌥  Space','key'),el('h2','Dictionary'));
+  const engine=el('div','','permission');const engineLabel=el('span',runtime.engine==='ready'?'Models ready':runtime.engine);engineLabel.id='settings-engine';const prepare=btn('Prepare',async()=>{try{await call('prepare_models')}catch(e){toast(formatError(e))}});prepare.id='settings-prepare';prepare.disabled=['ready','preparing'].includes(runtime.engine);engine.append(engineLabel,prepare);const legacy=el('div','','permission');legacy.append(el('span','Superflow 2 history'),el('span','Checking…','detail'));main.append(legacy);call('legacy_status').then(v=>legacy.lastChild.textContent=({complete:'Imported',failed:'Import failed · originals safe',not_found:'Not found'})[v]||v).catch(e=>legacy.lastChild.textContent=formatError(e));main.append(engine,el('h2','Dictation shortcut'),el('div','⌃  ⌥  Space','key'),el('h2','Dictionary'));
   const form=el('form','','field-row'),spoken=el('input'),canonical=el('input');spoken.placeholder='Spoken phrase';canonical.placeholder='Preferred spelling';spoken.required=canonical.required=true;spoken.maxLength=canonical.maxLength=128;spoken.setAttribute('aria-label','Spoken phrase');canonical.setAttribute('aria-label','Preferred spelling');const add=el('button','Add','primary');add.type='submit';form.append(spoken,canonical,add);form.addEventListener('submit',async e=>{e.preventDefault();add.disabled=true;try{await call('add_word',{spoken:spoken.value,canonical:canonical.value});form.reset();await loadDictionary();toast('Term saved')}catch(e){toast(formatError(e))}finally{add.disabled=false}});main.append(form);const list=el('div','','row-list');list.id='dictionary';main.append(list);void loadDictionary();void refresh()
  }
 }
 async function loadStats(){try{const [count]=await call('stats');if($('figure'))$('figure').textContent=String(count)}catch(e){toast(formatError(e))}}
 async function copy(text){try{await call('copy_text',{text});toast('Copied')}catch(e){toast(formatError(e))}}
 function historyItem(item){
- const row=el('article','','history-item');const head=el('div','','section-head');head.append(el('span',new Date(item.started_at).toLocaleString(),'detail'),el('span',item.insertion_status==='posted_unverified'?'Delivery unverified':item.status,'detail'));row.append(head,el('p',item.final_text||item.raw_text||'No transcript yet.'));
+ const row=el('article','','history-item');const head=el('div','','section-head');head.append(el('span',new Date(item.started_at).toLocaleString(),'detail'),el('span',({posted_unverified:'Delivery unverified',legacy_import:'Imported',blocked:'Insertion blocked',uncertain:'Delivery uncertain',failed_before_delivery:'Not inserted',recovered:'Recovered',practice:'Practice'})[item.insertion_status]||item.status,'detail'));row.append(head,el('p',item.final_text||item.raw_text||'No transcript yet.'));
  if(item.error)row.append(el('p',item.error,'status-line'));const actions=el('div','','history-actions');
  if(item.final_text||item.raw_text)actions.append(btn('Copy',()=>copy(item.final_text||item.raw_text)));
  if(item.final_text&&item.raw_text&&item.final_text!==item.raw_text){const raw=el('p',item.raw_text);raw.hidden=true;const toggle=btn('Original',()=>{raw.hidden=!raw.hidden;toggle.textContent=raw.hidden?'Original':'Hide original'});actions.append(toggle);row.append(raw)}
- actions.append(btn('Play audio',async()=>{try{await call('play_audio',{id:item.id});toast('Playing recorded audio')}catch(e){toast(formatError(e))}}));
- if(['failed','interrupted'].includes(item.status)&&!item.final_text){actions.append(btn('Recover',async()=>{try{await call('recover_session',{id:item.id});toast('Recovering saved audio')}catch(e){toast(formatError(e))}}))}
+ if(item.insertion_status!=='legacy_import'&&(item.samples>0||['failed','interrupted'].includes(item.status)))actions.append(btn('Play audio',async()=>{try{await call('play_audio',{id:item.id});toast('Playing recorded audio')}catch(e){toast(formatError(e))}}));
+ if(['failed','interrupted'].includes(item.status)&&!item.final_text&&item.insertion_status!=='legacy_import'){actions.append(btn('Recover',async()=>{try{await call('recover_session',{id:item.id});toast('Recovering saved audio')}catch(e){toast(formatError(e))}}))}
  row.append(actions);return row
 }
-async function loadHistory(){const token=++historyGeneration;try{const offset=page==='History'?historyOffset:0,query=page==='History'?historyQuery:'';const rows=await call('history',{offset,query});if(token!==historyGeneration||!$('history-list'))return;historyRows=offset?historyRows.concat(rows):rows;const visible=page==='Dashboard'?rows.slice(0,3):historyRows;const list=$('history-list');list.replaceChildren(...(visible.length?visible.map(historyItem):[el('div','No dictations yet.','empty')]));if($('history-more'))$('history-more').hidden=rows.length<40}catch(e){if($('history-list'))$('history-list').replaceChildren(el('div',formatError(e),'empty'))}}
+async function loadHistory(){const token=++historyGeneration;try{const offset=page==='History'?historyOffset:0,query=page==='History'?historyQuery:'';const rows=await call('history',{offset,query});if(token!==historyGeneration||!$('history-list'))return;historyRows=offset?[...new Map(historyRows.concat(rows).map(row=>[row.id,row])).values()]:rows;const visible=page==='Dashboard'?rows.slice(0,3):historyRows;const list=$('history-list');list.replaceChildren(...(visible.length?visible.map(historyItem):[el('div','No dictations yet.','empty')]));if($('history-more'))$('history-more').hidden=rows.length<40}catch(e){if($('history-list'))$('history-list').replaceChildren(el('div',formatError(e),'empty'))}}
 async function loadDictionary(){try{const rows=await call('dictionary');if(!$('dictionary'))return;$('dictionary').replaceChildren(...(rows.length?rows.map(([a,b])=>{const row=el('div',a,'permission');row.append(el('span',b,'detail'),btn('Remove',async()=>{try{await call('remove_word',{spoken:a});await loadDictionary()}catch(e){toast(formatError(e))}}));return row}):[el('div','No custom terms.','empty')]))}catch(e){toast(formatError(e))}}
 window.addEventListener('focus',()=>{if(view==='setup'&&step===1||view==='workspace'&&page==='Settings')void refresh()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(view==='setup'&&step===1||view==='workspace'&&page==='Settings'))void refresh()});
 renderSetup();
 if(invoke){
  native.event.listen('runtime',event=>applySnapshot(event.payload)).then(()=>refreshRuntime()).catch(e=>say(formatError(e)));
+ native.event.listen('shortcut-verified',()=>{shortcutPassed=true;shortcutArmed=false;if(view==='setup'&&step===3){say('');renderSetup()}}).catch(e=>say(formatError(e)));
  call('setup_complete').then(done=>{if(done)openWorkspace()}).catch(e=>say(formatError(e)))
 }
 

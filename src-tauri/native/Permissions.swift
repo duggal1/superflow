@@ -60,6 +60,9 @@ private var restoreGeneration: UInt64 = 0
 private var notch: NSPanel?
 private var notchView: PixelNotchView?
 private var keyHeld = false
+private var captureScreen: NSScreen?
+private var notchGeneration: UInt64 = 0
+private var previousNotchPhase: Int32 = 0
 
 private func focused(_ pid: pid_t) -> AXUIElement? {
     var value: CFTypeRef?
@@ -172,10 +175,12 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
 private final class PixelNotchView: NSView {
     var amplitude: CGFloat = 0
     var phase = 0
+    var hardwareInset: CGFloat = 0
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.black.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
+        let centerY = hardwareInset + (bounds.height - hardwareInset)/2
         let count = 13
         let width: CGFloat = 3
         let pitch: CGFloat = 5
@@ -185,13 +190,13 @@ private final class PixelNotchView: NSView {
             let envelope = 0.3 + 0.7 * sin(CGFloat(i) / CGFloat(count - 1) * .pi)
             let h = max(1, min(5, Int(amplitude * 28 * envelope)))
             for j in 0..<h {
-                let y = bounds.midY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
+                let y = centerY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
                 NSBezierPath(rect: NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width)).fill()
             }
         }
-        let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
+        let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Check history"
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        (text as NSString).draw(at: NSPoint(x: 12,y: bounds.midY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
+        (text as NSString).draw(at: NSPoint(x: 12,y: centerY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
     }
 }
 private final class QuietPanel: NSPanel {
@@ -201,12 +206,16 @@ private final class QuietPanel: NSPanel {
 }
 @_cdecl("superflow_notch")
 public func updateNotch(_ phase: Int32, _ level: Float) {
-    if phase == 0 { notch?.orderOut(nil); return }
-    guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else { return }
+    if phase == 0 { notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
+    if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
+    guard let screen = captureScreen else {return}
+    let changed=phase != previousNotchPhase
+    previousNotchPhase=phase
+    if changed {notchGeneration &+= 1}
     let hasNotch = screen.safeAreaInsets.top > 0
     let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
     let width = max(240, min(400, gap + 120))
-    let height = max(34, screen.safeAreaInsets.top + 24)
+    let height = max(36, screen.safeAreaInsets.top + 34)
     let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
     if notch == nil {
         let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -218,8 +227,15 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
         panel.contentView=view;notch=panel;notchView=view
     }
     notch?.setFrame(frame,display:false);notchView?.phase=Int(phase)
+    notchView?.hardwareInset=screen.safeAreaInsets.top
     notchView?.amplitude=CGFloat(max(0,min(1,level)));notchView?.needsDisplay=true
     notch?.orderFrontRegardless()
+    if changed && phase >= 3 {
+        let generation=notchGeneration
+        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 4.0 : 1.6)) {
+            guard generation == notchGeneration else {return};notch?.orderOut(nil);captureScreen=nil
+        }
+    }
 }
 @_cdecl("superflow_install_hotkey")
 public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) -> Void) -> Int32 {

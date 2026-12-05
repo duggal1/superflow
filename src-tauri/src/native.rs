@@ -1,5 +1,9 @@
 use crate::storage::{R,err};
-use tauri::AppHandle;
+use tauri::{AppHandle,Emitter};
+use std::sync::atomic::{AtomicBool,Ordering};
+static SHORTCUT_ARMED:AtomicBool=AtomicBool::new(false);
+static SHORTCUT_DOWN:AtomicBool=AtomicBool::new(false);
+pub fn arm_shortcut(){SHORTCUT_DOWN.store(false,Ordering::Release);SHORTCUT_ARMED.store(true,Ordering::Release);}
 use std::{sync::{OnceLock,Arc,mpsc},ffi::CString,time::Duration};
 static RUNTIME:OnceLock<Arc<crate::session::Runtime>>=OnceLock::new();
 #[cfg(target_os="macos")]
@@ -9,7 +13,25 @@ unsafe extern "C"{
  fn superflow_notch(phase:i32,level:f32);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
-extern "C" fn hotkey(down:i32,target:i32){use std::sync::atomic::{AtomicBool,Ordering};static OWNS:AtomicBool=AtomicBool::new(false);if let Some(r)=RUNTIME.get(){let r=r.clone();if down==1{if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){match r.start(crate::session::Purpose::External(target)){Ok(())=>OWNS.store(true,Ordering::Release),Err(e)=>r.report_error(e)}}}else if OWNS.swap(false,Ordering::AcqRel){let _=r.stop();}}}
+extern "C" fn hotkey(down:i32,target:i32){
+ static OWNS:AtomicBool=AtomicBool::new(false);
+ if let Some(r)=RUNTIME.get(){
+  if SHORTCUT_ARMED.load(Ordering::Acquire){
+   if down==1&&target==0{SHORTCUT_DOWN.store(true,Ordering::Release);return}
+   if down==0&&SHORTCUT_DOWN.swap(false,Ordering::AcqRel){
+    SHORTCUT_ARMED.store(false,Ordering::Release);
+    if let Err(e)=r.store.set("shortcut_verified","true"){r.report_error(e)}else{r.shortcut_verified()}
+    return
+   }
+  }
+  let r=r.clone();
+  if down==1{
+   if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){
+    match r.start(crate::session::Purpose::External(target)){Ok(())=>OWNS.store(true,Ordering::Release),Err(e)=>r.report_error(e)}
+   }
+  }else if OWNS.swap(false,Ordering::AcqRel){let _=r.stop();}
+ }
+}
 pub fn register(app:&AppHandle,runtime:Arc<crate::session::Runtime>)->R<()> {
  RUNTIME.set(runtime).map_err(|_|"Runtime already registered".to_string())?;
  if crate::state(2)=="granted" {let app=app.clone();std::thread::spawn(move||{if let Err(e)=refresh_hotkey(&app){if let Some(r)=RUNTIME.get(){r.report_error(e)}}});}

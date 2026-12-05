@@ -27,12 +27,13 @@ impl Runtime{
   let worker=this.clone();thread::Builder::new().name("superflow-inference".into()).spawn(move||worker.work(rx)).map_err(err)?;
   this.prepare(false)?;Ok(this)
  }
+ pub fn shortcut_verified(&self){if let Err(e)=self.app.emit("shortcut-verified",true){eprintln!("Shortcut verification event: {e}")}}
  pub fn report_error(&self,message:String){self.update(|i|i.snapshot.error=message)}
  pub fn snapshot(&self)->R<Snapshot>{Ok(self.inner.lock().map_err(err)?.snapshot.clone())}
  fn publish(&self,i:&mut Inner){
   i.snapshot.seq=i.snapshot.seq.saturating_add(1);
   let v=i.snapshot.clone();
-  let phase=match v.phase.as_str(){"starting"|"recording"=>1,"processing"|"normalizing"|"inserting"=>2,_=>0};
+  let phase=match v.phase.as_str(){"starting"|"recording"=>1,"processing"|"normalizing"|"inserting"=>2,"complete"=>if ["blocked","failed_before_delivery","posted_unverified"].contains(&v.insertion.as_str()){4}else{3},"failed"=>4,_=>0};
   crate::native::notch(&self.app,v.seq,phase,v.level);
   if let Err(e)=self.app.emit("runtime",v){eprintln!("Runtime event delivery: {e}")}
  }
