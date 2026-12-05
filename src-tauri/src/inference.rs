@@ -63,7 +63,7 @@ impl Engine{
  pub fn cleanup(&self,input:&str)->R<String>{self.cleaner.cleanup(input)}
 }
 impl Cleaner{
- fn load(root:&Path)->R<Self>{let backend=LlamaBackend::init().map_err(err)?;let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default()).map_err(err)?;Ok(Self{model,backend})}
+ fn load(root:&Path)->R<Self>{let backend=LlamaBackend::init().map_err(err)?;let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default().with_n_gpu_layers(0)).map_err(err)?;Ok(Self{model,backend})}
  fn cleanup(&self,input:&str)->R<String>{
   let deadline=Instant::now()+Duration::from_secs(180);
   let parts=crate::normalization::cleanup_groups(input)?;
@@ -75,15 +75,15 @@ impl Cleaner{
   let prompt=format!("<|im_start|>system\nYou are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.<|im_end|>\n<|im_start|>user\n[Styling: semi-formal] [Structure: prose] [Context: general]\n{input}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
   if input.contains("<|im_")||input.contains("<think>"){return Err("Transcript contains reserved model control tokens".into())}
   let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),false,true);
-  if tokens.is_empty()||tokens.len()>3000{return Err("Dictation exceeds current cleanup context; raw text retained".into())}
-  let mut ctx=self.model.new_context(&self.backend,LlamaContextParams::default().with_n_ctx(NonZeroU32::new(4096)).with_n_batch(4096).with_n_threads(4).with_n_threads_batch(4)).map_err(err)?;
-  let mut batch=LlamaBatch::new(4096,1);
+  if tokens.is_empty()||tokens.len()>768{return Err("Dictation exceeds current cleanup context; raw text retained".into())}
+  let mut ctx=self.model.new_context(&self.backend,LlamaContextParams::default().with_n_ctx(NonZeroU32::new(2048)).with_n_batch(768).with_n_ubatch(256).with_offload_kqv(false).with_op_offload(false).with_n_threads(4).with_n_threads_batch(4)).map_err(err)?;
+  let mut batch=LlamaBatch::new(768,1);
   for (i,t) in tokens.iter().enumerate(){batch.add(*t,i as i32,&[0],i+1==tokens.len()).map_err(err)?}
   ctx.decode(&mut batch).map_err(err)?;let mut sampler=LlamaSampler::greedy();let mut bytes=Vec::new();let start=Instant::now();
   const MAX_OUTPUT_TOKENS:usize=800;
   let input_tokens=vocab.tokenize(input.as_bytes(),false,false).len();
   if input_tokens>590{return Err("S1-mini input exceeds bounded token budget; original retained".into())}
-  let limit=(4096-tokens.len()).min(MAX_OUTPUT_TOKENS).min((input_tokens*13).div_ceil(10)+32);
+  let limit=(2048-tokens.len()).min(MAX_OUTPUT_TOKENS).min((input_tokens*13).div_ceil(10)+32);
   for i in 0..limit{
    if start.elapsed()>Duration::from_secs(90)||Instant::now()>=deadline{return Err("S1 cleanup deadline exceeded".into())}
    let t=sampler.sample(&ctx,batch.n_tokens()-1);sampler.accept(t);
