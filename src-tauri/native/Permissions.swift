@@ -279,7 +279,7 @@ private final class PixelNotchView: NSView {
                 NSBezierPath(rect:NSRect(x:snap(start+CGFloat(i)*pitch),y:snap(centerY+CGFloat(y)*pitch-pixel/2),width:pixel,height:pixel)).fill()
             }
         }
-        let text=phase == 7 ? "\(milestone.formatted()) words" : phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : phase == 5 ? "Starting" : phase == 6 ? "No speech" : "Review"
+        let text=phase == 7 ? "\(milestone.formatted()) words" : phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : phase == 5 ? "Starting" : phase == 6 ? "No speech" : "Needs you"
         (text as NSString).draw(at:NSPoint(x:12,y:centerY-7),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white])
     }
 }

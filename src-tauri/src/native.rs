@@ -97,3 +97,8 @@ pub fn make_wave(dir:&std::path::Path,samples:u64,path:&std::path::Path)->R<()>{
  let mut remaining=samples;while remaining>0{let n=remaining.min(4096)as usize;let block=crate::audio_spool::read_samples(&mut pcm,n)?;let buffer:Vec<u8>=block.into_iter().flat_map(|x|((x.clamp(-1.,1.)*32767.)as i16).to_le_bytes()).collect();out.write_all(&buffer).map_err(err)?;remaining-=n as u64}
  out.sync_all().map_err(err)?;drop(out);std::fs::rename(tmp,path).map_err(err)?;Ok(())
 }
+
+pub fn stop_feedback(app:&AppHandle){
+ #[cfg(target_os="macos")] if let Err(e)=app.run_on_main_thread(||unsafe{superflow_feedback(std::ptr::null(),0)}){eprintln!("Stop feedback: {e}")}
+ #[cfg(not(target_os="macos"))] let _=app;
+}

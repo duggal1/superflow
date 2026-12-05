@@ -139,7 +139,7 @@ function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;blockSound(active()||processing());
  if(s.phase==='complete'&&s.insertion==='practice')practicePassed=true;
- if(old.phase!==s.phase&&s.phase==='complete'&&s.milestone)toast('You reached '+Number(s.milestone).toLocaleString()+' words');
+ if(old.phase!==s.phase&&s.phase==='complete'&&s.milestone&&!['blocked','failed_before_delivery','posted_unverified'].includes(s.insertion))toast('You reached '+Number(s.milestone).toLocaleString()+' words');
  activeMeter?.set(s.level);
  if(view==='setup'){
   if(step===2){if(old.engine!==s.engine)renderSetup();else updateTransfer()}

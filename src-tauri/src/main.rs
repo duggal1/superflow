@@ -52,7 +52,7 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]fn dictionary(runtime:State<'_,Arc<Runtime>>)->Result<Vec<(String,String)>,AppError>{command(runtime.store.dictionary())}
 #[tauri::command]fn add_word(runtime:State<'_,Arc<Runtime>>,spoken:String,canonical:String)->Result<(),AppError>{command(runtime.store.add_word(&spoken,&canonical))}
 #[tauri::command]fn sound_enabled(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("sound").map(|v|v.as_deref()!=Some("false")))}
-#[tauri::command]fn set_sound(runtime:State<'_,Arc<Runtime>>,enabled:bool)->Result<(),AppError>{command(runtime.store.set("sound",if enabled{"true"}else{"false"}))}
+#[tauri::command]fn set_sound(app:AppHandle,runtime:State<'_,Arc<Runtime>>,enabled:bool)->Result<(),AppError>{command(runtime.store.set("sound",if enabled{"true"}else{"false"}))?;if !enabled{native::stop_feedback(&app)}Ok(())}
 #[tauri::command]fn legacy_status(runtime:State<'_,Arc<Runtime>>)->Result<String,AppError>{command(runtime.store.setting("legacy_import").map(|v|v.unwrap_or_else(||"not_found".into())))}
 #[tauri::command]async fn arm_shortcut(runtime:State<'_,Arc<Runtime>>,app:AppHandle)->Result<(),AppError>{
  command((||{if state(1)!="granted"||state(2)!="granted"{return Err("Grant shortcut permissions first".into())}native::refresh_hotkey(&app)?;runtime.store.set("shortcut_verified","false")?;native::arm_shortcut();Ok(())})())

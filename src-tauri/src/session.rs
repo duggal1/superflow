@@ -28,7 +28,12 @@ impl Runtime{
   this.prepare(false)?;Ok(this)
  }
  pub fn shortcut_verified(&self){if let Err(e)=self.app.emit("shortcut-verified",true){eprintln!("Shortcut verification event: {e}")}}
- pub fn report_error(&self,message:String){self.update(|i|i.snapshot.error=message)}
+ pub fn report_error(&self,message:String){self.update(|i|{
+  i.snapshot.error=message;
+  // A rejected global shortcut is an actionable failure even without a session.
+  // Never replace the phase or identity of an active recording.
+  if i.active.is_none(){i.snapshot.phase="failed".into();i.snapshot.id=None;i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.insertion.clear();i.snapshot.milestone=None;i.snapshot.level=0.;i.snapshot.speech=false;}
+ })}
  pub fn snapshot(&self)->R<Snapshot>{Ok(self.inner.lock().map_err(err)?.snapshot.clone())}
  fn publish(&self,i:&mut Inner){
   i.snapshot.seq=i.snapshot.seq.saturating_add(1);
