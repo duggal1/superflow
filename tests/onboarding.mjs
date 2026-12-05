@@ -88,6 +88,7 @@ try{
  await integrated.getByRole('heading',{name:'History'}).waitFor();
  await integrated.getByRole('button',{name:'Settings',exact:true}).click();
  await integrated.getByRole('heading',{name:'Settings'}).waitFor();
+ await integrated.getByRole('button',{name:'Dictionary',exact:true}).click();
  await integrated.getByRole('textbox',{name:'Spoken phrase'}).fill('super flow');
  await integrated.getByRole('textbox',{name:'Preferred spelling'}).fill('Superflow');
  await integrated.getByRole('button',{name:'Add',exact:true}).click();
@@ -96,7 +97,12 @@ try{
  await integrated.getByText('No custom terms.').waitFor();
  await integrated.locator('#page').evaluate(e=>e.scrollTop=0);
  await integrated.screenshot({path:'settings.png'});
- assert.equal(await integrated.locator('.settings-group').count(),5);
+ assert.equal(await integrated.locator('.settings-group').count(),1);
+ await integrated.getByRole('button',{name:'General',exact:true}).click();
+ assert.equal(await integrated.getByRole('button',{name:/Preview .* sound/}).count(),4);
+ await integrated.getByRole('button',{name:'Preview click sound'}).click();
+ assert.equal(await integrated.locator('.settings-group').count(),3);
+ assert.equal(await integrated.locator('.nav svg[shape-rendering=crispEdges]').count(),3);
  assert.equal(await integrated.locator('.permission small').count(),0);
  assert.equal(await integrated.locator('html').evaluate(e=>getComputedStyle(e).colorScheme),'dark');
  await integrated.setViewportSize({width:600,height:720});
