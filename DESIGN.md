@@ -4,3 +4,11 @@ Normative project-specific implementation of the supplied design spec. No light 
 
 ## UX acceptance
 Use the supplied ux-taste.md and html-design/ux-dashboard-taste.html for spatial priority, not their smaller type or hairlines. Dark only; black primary pills (the previous blue onboarding override is removed); blue waveform/mark/progress. No subtitles, decorative captions or permission descriptions. Instructional text only when necessary to perform an action or understand a failure. One broad working canvas, compact navigation, five task-organized settings sections; four type sizes 14/16/24/48. Measured pixel waveform caches layout outside animation and respects reduced motion. Cursor artwork remains sourced from custom-cursor.html; native text selection stays intact.
+
+## Latest Superflow product overrides
+Black canvas #000; cards neutral 950 #0A0A0A, internal controls neutral 925 #101010, hover neutral 910 #141414, outside controls neutral 940 #0D0D0D. Overrides generic descending nesting and black primary rules. Primary blue #2563EB, hover #3B82F6, inset glow, waveform tips #93C5FD. Exact legacy serif TRJNDaVinci-Italic-Trial referenced as local face pending redistribution rights. Instrument Sans local UI face. Integral pixel glyphs, Pixelated cursor pack, no default descriptions. Sidebar CSS material approximation. Settings categories General, Engine, Dictionary.
+
+Native notch uses Lumen's .popover/.behindWindow/.active material, 20pt radius, no outer shadow. Measured center-out trail, 60 Hz scheduling target, nonactivating panel, compact recording and expanded terminal notice. Reduced transparency draws opaque black; reduced motion uses current measured value.
+
+## Selected waveform and permission states
+Use variant 03 from the six-shade comparison (selection inferred from prior recommendation): 650 #2159E2 idle; 500 #3B82F6 center; 550 #3073F1, 600 #2563EB, 100 #DBEAFE, 50 #EFF6FF outer. Same bands in web and native notch. Permission surfaces use green 650 for granted, rose 650 for denied/restricted, orange 650 for action required/inconsistent, blue for initial grant; glass treatment and pixel prefix icons. Never use a cached prompt flag as authorization evidence.

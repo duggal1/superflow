@@ -64,10 +64,12 @@ pub fn inspect(input:&str,output:&str)->R<String>{
  let output=format(output);
  if output.is_empty(){return Err("S1 returned no text".into())}
  if output.contains("<|im_")||output.contains("<think>"){return Err("S1 returned template markers".into())}
- let literal=Regex::new(r"https?://[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
+ let literal=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
  let list=Regex::new(r"(?m)^\s*\d{1,3}[.)]\s+").map_err(crate::storage::err)?;
  let count=|s:&str|{let s=list.replace_all(s,"");let mut counts=BTreeMap::new();for m in literal.find_iter(&s){*counts.entry(m.as_str().to_owned()).or_insert(0usize)+=1}counts};
- if count(input)!=count(&output){return Err("Cleanup changed or duplicated protected quantities or identifiers".into())}
+ if count(input)!=count(&output){return Err("Cleanup changed protected quantities, paths, code or identifiers".into())}
+ let negation=Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b").map_err(crate::storage::err)?;
+ if negation.find_iter(input).count()!=negation.find_iter(&output).count(){return Err("Cleanup changed negation; original retained".into())}
  let word_count=input.split_whitespace().count();
  if word_count>12&&output.split_whitespace().count()*2<word_count{return Err("Cleanup unexpectedly truncated the dictation".into())}
  let mut previous="";for line in output.lines().map(str::trim).filter(|l|!l.is_empty()){if line==previous&&line.len()>16{return Err("Cleanup repeated a line".into())}previous=line;}
@@ -79,13 +81,17 @@ pub fn inspect(input:&str,output:&str)->R<String>{
 pub fn cleanup_groups(input:&str)->R<Vec<&str>>{
  // Prefer complete paragraph/sentence boundaries. Reject indivisible oversized text
  // instead of cutting a protected literal or sending overlapping words to the model.
- const MAX_BYTES:usize=2200;const MAX_GROUPS:usize=48;
+ const MAX_BYTES:usize=1800;const MAX_GROUPS:usize=48;
  if input.is_empty(){return Err("No text to clean".into())}
  let mut groups=Vec::new();let mut remaining=input.trim();
  while remaining.len()>MAX_BYTES{
   let mut end=MAX_BYTES;while !remaining.is_char_boundary(end){end-=1}
   let prefix=&remaining[..end];
-  let cut=prefix.rfind("\n\n").map(|i|i+2).or_else(||prefix.rmatch_indices(". ").next().map(|(i,_)|i+2)).or_else(||prefix.rmatch_indices("? ").next().map(|(i,_)|i+2)).or_else(||prefix.rmatch_indices("! ").next().map(|(i,_)|i+2)).ok_or("Long dictation has no safe cleanup boundary")?;
+  let protected=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
+  let safe=|cut:usize|!protected.find_iter(remaining).any(|m|m.start()<cut&&cut<m.end());
+  let cut=prefix.rmatch_indices(". ").map(|(i,_)|i+2).find(|i|safe(*i))
+   .or_else(||prefix.char_indices().rev().find(|(i,c)|c.is_whitespace()&&*i>0&&safe(*i)).map(|(i,_)|i))
+   .ok_or("Long dictation has no safe cleanup boundary")?;
   let (head,tail)=remaining.split_at(cut);groups.push(head.trim());remaining=tail.trim_start();
   if groups.len()>=MAX_GROUPS{return Err("Dictation exceeds cleanup group limit".into())}
  }
@@ -93,3 +99,36 @@ pub fn cleanup_groups(input:&str)->R<Vec<&str>>{
  Ok(groups)
 }
 #[cfg(test)]mod group_tests{use super::*;#[test]fn nonoverlapping_groups(){let sentence="This is a complete sentence with words. ";let s=sentence.repeat(170);let groups=cleanup_groups(&s).unwrap();assert!(groups.len()>1);assert_eq!(groups.join(" "),s.trim());assert!(cleanup_groups(&"x".repeat(2300)).is_err());}}
+
+#[cfg(test)]mod integrity_tests{use super::*;#[test]fn rejects_changed_code_paths_and_negation(){assert!(inspect("Do not run `rm -i` in /tmp/test","Run `rm -i` in /tmp/test").is_err());assert!(inspect("Use `foo()`","Use `bar()`").is_err());assert!(inspect("Open /tmp/a","Open /tmp/b").is_err());assert_eq!(inspect("Don't deploy","Do not deploy.").unwrap(),"Do not deploy.");}}
+
+pub fn filler_only(text:&str)->bool{
+ let mut words=text.split(|c:char|!c.is_alphabetic()).filter(|w|!w.is_empty()).peekable();
+ words.peek().is_some()&&words.all(|w|matches!(w.to_ascii_lowercase().as_str(),"um"|"uh"|"erm"|"er"|"hmm"|"ah"|"mm"))&&!text.chars().any(|c|c.is_numeric())
+}
+pub fn inspect_s1(input:&str,output:&str)->R<String>{
+ let output=format(output);
+ if output.is_empty(){return if filler_only(input){Ok(output)}else{Err("S1-mini returned empty text for substantive speech".into())}}
+ if output.contains("<|im_")||output.contains("<think>")||output.contains("</think>"){return Err("S1-mini returned control tokens".into())}
+ let literals=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
+ let collect=|s:&str|{let mut map=BTreeMap::new();for m in literals.find_iter(s){*map.entry(m.as_str().to_owned()).or_insert(0usize)+=1}map};
+ if collect(input)!=collect(&output){return Err("S1-mini changed protected code, URL or path".into())}
+ let numbers=Regex::new(r"\b\d+(?:[.,]\d+)*\b").map_err(crate::storage::err)?;
+ let correction=Regex::new(r"(?i)\b\d+(?:[.,]\d+)*\s*[,;]?\s*(?:no\s+sorry|no\s+wait|sorry|actually)\s*[,;]?\s*(\d+(?:[.,]\d+)*)\b").map_err(crate::storage::err)?;
+ let corrected=correction.replace_all(input,"$1");
+ let count=|s:&str|{let mut map=BTreeMap::new();for m in numbers.find_iter(s){*map.entry(m.as_str().replace(',',"")).or_insert(0usize)+=1}map};
+ let actual=count(&output);
+ if count(&corrected).iter().any(|(n,v)|actual.get(n).copied().unwrap_or(0)<*v){return Err("S1-mini removed a protected numeric value".into())}
+ let retract=Regex::new(r"(?i)\bno\s+(?:sorry|wait)\b").map_err(crate::storage::err)?;
+ let neg=Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b").map_err(crate::storage::err)?;
+ if neg.find_iter(&retract.replace_all(input,"")).count()!=neg.find_iter(&output).count(){return Err("S1-mini changed negation; original retained".into())}
+ let words=input.split_whitespace().count();
+ if words>12&&output.split_whitespace().count()*2<words{return Err("S1-mini unexpectedly truncated the dictation".into())}
+ Ok(output)
+}
+#[cfg(test)]mod s1_contract_tests{
+ use super::*;
+ #[test]fn filler_is_not_an_error(){assert_eq!(inspect_s1("um uh","").unwrap(),"");assert!(inspect_s1("send the report","").is_err());}
+ #[test]fn spoken_numbers_and_corrections(){assert_eq!(inspect_s1("the answer is forty two no sorry forty three","The answer is 43.").unwrap(),"The answer is 43.");assert!(inspect_s1("the answer is 42","The answer is 43.").is_err());assert!(inspect_s1("do not run it","Run it.").is_err());assert_eq!(inspect_s1("use 42 no sorry 43","Use 43.").unwrap(),"Use 43.");}
+ #[test]fn immutable_paths(){assert!(inspect_s1("Open /tmp/a","Open /tmp/b").is_err());}
+}

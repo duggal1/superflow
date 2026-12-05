@@ -2,7 +2,21 @@ use std::{path::Path,num::NonZeroU32,time::{Duration,Instant},sync::atomic::{Ato
 use sherpa_onnx::{OnlineRecognizer,OnlineRecognizerConfig,VadModelConfig,VoiceActivityDetector};
 use llama_cpp_2::{llama_backend::LlamaBackend,model::{LlamaModel,params::LlamaModelParams},context::params::LlamaContextParams,llama_batch::LlamaBatch,sampling::LlamaSampler};
 use crate::{storage::{R,err},audio_spool};
-pub struct Engine{asr:OnlineRecognizer,vad:VoiceActivityDetector,model:LlamaModel,backend:LlamaBackend}
+pub struct Engine{asr:OnlineRecognizer,vad:VoiceActivityDetector,cleaner:CleanerWorker}
+struct Cleaner{model:LlamaModel,backend:LlamaBackend}
+struct CleanupJob{input:String,reply:std::sync::mpsc::SyncSender<R<String>>}
+struct CleanerWorker{tx:std::sync::mpsc::SyncSender<CleanupJob>}
+impl CleanerWorker{
+ fn load(root:&Path)->R<Self>{
+  let root=root.to_path_buf();let(tx,rx)=std::sync::mpsc::sync_channel::<CleanupJob>(1);let(ready,loaded)=std::sync::mpsc::sync_channel(1);
+  thread::Builder::new().name("superflow-s1-mini".into()).spawn(move||{
+   let cleaner=match Cleaner::load(&root).and_then(|c|{c.cleanup_group("warm up",Instant::now()+Duration::from_secs(30))?;Ok(c)}){Ok(c)=>{if ready.send(Ok(())).is_err(){return}c},Err(e)=>{let _=ready.send(Err(e));return}};
+   while let Ok(job)=rx.recv(){match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||cleaner.cleanup(&job.input))){Ok(result)=>{let _=job.reply.send(result);},Err(_)=>{let _=job.reply.send(Err("S1 worker stopped after a panic; restart required".into()));break}}}
+  }).map_err(err)?;
+  loaded.recv_timeout(Duration::from_secs(120)).map_err(|_|"S1 worker initialization timed out".to_string())??;Ok(Self{tx})
+ }
+ fn cleanup(&self,input:&str)->R<String>{let(reply,rx)=std::sync::mpsc::sync_channel(1);self.tx.try_send(CleanupJob{input:input.to_owned(),reply}).map_err(|_|"S1 worker unavailable or occupied; original retained".to_string())?;rx.recv_timeout(Duration::from_secs(185)).map_err(|_|"S1 worker did not finish; original retained".to_string())?}
+}
 impl Engine{
  pub fn load(root:&Path)->R<Self>{
   let p=|name:&str|Some(root.join(name).to_string_lossy().into_owned());
@@ -11,17 +25,24 @@ impl Engine{
   cfg.model_config.transducer.encoder=p("encoder.int8.onnx");cfg.model_config.transducer.decoder=p("decoder.int8.onnx");cfg.model_config.transducer.joiner=p("joiner.int8.onnx");cfg.model_config.tokens=p("tokens.txt");
   cfg.model_config.num_threads=4;cfg.model_config.provider=Some("cpu".into());cfg.enable_endpoint=false;cfg.decoding_method=Some("greedy_search".into());
   let asr=OnlineRecognizer::create(&cfg).ok_or("Nemotron initialization failed")?;
+  // Exercise real decoder kernels before declaring readiness. Discard synthetic silence.
+  {let warm=asr.create_stream();warm.accept_waveform(16000,&[0.0;16000]);warm.input_finished();while asr.is_ready(&warm){asr.decode(&warm)}}
   let mut v=VadModelConfig::default();v.sample_rate=16000;v.num_threads=1;v.provider=Some("cpu".into());v.silero_vad.model=p("silero.onnx");v.silero_vad.threshold=0.30;v.silero_vad.min_silence_duration=0.8;v.silero_vad.min_speech_duration=0.1;v.silero_vad.window_size=512;v.silero_vad.max_speech_duration=30.;
   let vad=VoiceActivityDetector::create(&v,40.).ok_or("Silero initialization failed")?;
-  let backend=LlamaBackend::init().map_err(err)?;
-  let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default()).map_err(err)?;
-  Ok(Self{asr,vad,model,backend})
+  let cleaner=CleanerWorker::load(root)?;
+  Ok(Self{asr,vad,cleaner})
  }
- pub fn recognize(&self,dir:&Path,done:&AtomicBool,mut event:impl FnMut(String,bool))->R<(String,u64)>{
+ pub fn recognize(&self,dir:&Path,done:&AtomicBool,publication:Option<&crate::audio_publication::Reader>,mut event:impl FnMut(String,bool))->R<(String,u64)>{
   self.vad.reset();let stream=self.asr.create_stream();stream.set_option("language","auto");
   let mut consumed=0u64;let mut file=None;let mut previous=String::new();let mut last_speech=false;let began=Instant::now();
+  let replay=if publication.is_none(){Some(audio_spool::checkpoint(dir)?)}else{None};
   loop{
-   let available=match audio_spool::checkpoint(dir){Ok(n)=>n,Err(e)=>{if done.load(Ordering::Acquire){return Err(e)}if began.elapsed()>Duration::from_secs(10)&&file.is_none(){return Err("No durable microphone audio".into())}thread::sleep(Duration::from_millis(30));continue}};
+   let available=match publication{Some(reader)=>reader.samples(),None=>replay.ok_or("Missing recovery checkpoint")?};
+   if available==0{
+    if done.load(Ordering::Acquire){return Err("No durable microphone audio".into())}
+    if began.elapsed()>Duration::from_secs(10){return Err("No durable microphone audio".into())}
+    if let Some(reader)=publication{reader.wait()}continue
+   }
    if file.is_none(){file=Some(File::open(dir.join("audio.asr.f32le")).map_err(err)?)}
    while consumed<available{
     let n=(available-consumed).min(2560) as usize;
@@ -32,31 +53,37 @@ impl Engine{
     consumed+=n as u64;
     if let Some(r)=self.asr.get_result(&stream){let speech=self.vad.detected();if r.text!=previous||speech!=last_speech{previous=r.text.clone();last_speech=speech;event(previous.clone(),speech)}}
    }
-   if done.load(Ordering::Acquire)&&consumed==audio_spool::checkpoint(dir)?{break}
-   thread::sleep(Duration::from_millis(25));
+   if done.load(Ordering::Acquire)&&consumed==publication.map_or(available,|reader|reader.samples()){break}
+   if let Some(reader)=publication{reader.wait()}
   }
   stream.input_finished();while self.asr.is_ready(&stream){self.asr.decode(&stream)}
   let text=self.asr.get_result(&stream).ok_or("Nemotron returned no result")?.text.trim().to_owned();
-  if text.is_empty(){return Err("No words recognized; audio retained".into())}
   Ok((text,consumed))
  }
- pub fn cleanup(&self,input:&str)->R<String>{
+ pub fn cleanup(&self,input:&str)->R<String>{self.cleaner.cleanup(input)}
+}
+impl Cleaner{
+ fn load(root:&Path)->R<Self>{let backend=LlamaBackend::init().map_err(err)?;let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default().with_n_gpu_layers(0)).map_err(err)?;Ok(Self{model,backend})}
+ fn cleanup(&self,input:&str)->R<String>{
   let deadline=Instant::now()+Duration::from_secs(180);
   let parts=crate::normalization::cleanup_groups(input)?;
   let mut cleaned=Vec::with_capacity(parts.len());
-  for part in parts{if Instant::now()>=deadline{return Err("Cleanup deadline exceeded; original retained".into())}let text=self.cleanup_group(part,deadline)?;cleaned.push(crate::normalization::inspect(part,&text)?);}
+  for part in parts{if Instant::now()>=deadline{return Err("Cleanup deadline exceeded; original retained".into())}let text=self.cleanup_group(part,deadline)?;let checked=crate::normalization::inspect_s1(part,&text)?;if !checked.is_empty(){cleaned.push(checked)}}
   Ok(cleaned.join("\n\n"))
  }
  fn cleanup_group(&self,input:&str,deadline:Instant)->R<String>{
   let prompt=format!("<|im_start|>system\nYou are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.<|im_end|>\n<|im_start|>user\n[Styling: semi-formal] [Structure: prose] [Context: general]\n{input}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
   if input.contains("<|im_")||input.contains("<think>"){return Err("Transcript contains reserved model control tokens".into())}
-  let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),true,true);
-  if tokens.is_empty()||tokens.len()>3000{return Err("Dictation exceeds current cleanup context; raw text retained".into())}
-  let mut ctx=self.model.new_context(&self.backend,LlamaContextParams::default().with_n_ctx(NonZeroU32::new(4096)).with_n_batch(4096).with_n_threads(4).with_n_threads_batch(4)).map_err(err)?;
-  let mut batch=LlamaBatch::new(4096,1);
+  let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),false,true);
+  if tokens.is_empty()||tokens.len()>768{return Err("Dictation exceeds current cleanup context; raw text retained".into())}
+  let mut ctx=self.model.new_context(&self.backend,LlamaContextParams::default().with_n_ctx(NonZeroU32::new(2048)).with_n_batch(768).with_n_ubatch(256).with_offload_kqv(false).with_op_offload(false).with_n_threads(4).with_n_threads_batch(4)).map_err(err)?;
+  let mut batch=LlamaBatch::new(768,1);
   for (i,t) in tokens.iter().enumerate(){batch.add(*t,i as i32,&[0],i+1==tokens.len()).map_err(err)?}
   ctx.decode(&mut batch).map_err(err)?;let mut sampler=LlamaSampler::greedy();let mut bytes=Vec::new();let start=Instant::now();
-  let limit=(4096-tokens.len()).min(1024);
+  const MAX_OUTPUT_TOKENS:usize=800;
+  let input_tokens=vocab.tokenize(input.as_bytes(),false,false).len();
+  if input_tokens>590{return Err("S1-mini input exceeds bounded token budget; original retained".into())}
+  let limit=(2048-tokens.len()).min(MAX_OUTPUT_TOKENS).min((input_tokens*13).div_ceil(10)+32);
   for i in 0..limit{
    if start.elapsed()>Duration::from_secs(90)||Instant::now()>=deadline{return Err("S1 cleanup deadline exceeded".into())}
    let t=sampler.sample(&ctx,batch.n_tokens()-1);sampler.accept(t);

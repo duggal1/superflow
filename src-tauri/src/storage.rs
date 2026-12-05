@@ -32,10 +32,14 @@ impl Store {
  pub fn raw(&self,id:&str,text:&str,samples:u64)->R<()> {self.conn()?.execute("UPDATE sessions SET raw_text=?2,samples=?3,status='processing' WHERE id=?1",params![id,text,samples as i64]).map_err(err)?;Ok(())}
  pub fn final_text(&self,id:&str,text:&str)->R<()> {let n=self.conn()?.execute("UPDATE sessions SET final_text=?2,status='inserting' WHERE id=?1 AND final_text=''",params![id,text]).map_err(err)?;if n!=1{return Err("Final text was already committed".into())}Ok(())}
  pub fn posting(&self,id:&str)->R<()> {let n=self.conn()?.execute("UPDATE sessions SET insertion_status='posting' WHERE id=?1 AND status='inserting' AND insertion_status='none'",[id]).map_err(err)?;if n!=1{return Err("Insertion already attempted".into())}Ok(())}
+ pub fn finish_empty(&self,id:&str)->R<()> {
+  let n=self.conn()?.execute("UPDATE sessions SET status='complete',insertion_status='no_speech',ended_at=?2 WHERE id=?1 AND status='processing' AND insertion_status='none' AND final_text=''",params![id,now()]).map_err(err)?;
+  if n!=1{return Err("Empty dictation was already finalized".into())}Ok(())
+ }
  pub fn finish(&self,id:&str,outcome:&str)->R<()> {self.conn()?.execute("UPDATE sessions SET status='complete', insertion_status=?2,ended_at=?3 WHERE id=?1",params![id,outcome,now()]).map_err(err)?;Ok(())}
  pub fn fail(&self,id:&str,message:&str)->R<()> {self.conn()?.execute("UPDATE sessions SET status='failed',error=?2,ended_at=?3,insertion_status=CASE WHEN insertion_status='posting' THEN 'uncertain' ELSE insertion_status END WHERE id=?1",params![id,message,now()]).map_err(err)?;Ok(())}
  pub fn history(&self,offset:u32,query:&str)->R<Vec<Entry>> {
-  let conn=self.conn()?;let mut s=conn.prepare("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE insertion_status!='practice' AND (instr(lower(raw_text||' '||final_text),lower(?1))>0 OR ?1='') ORDER BY started_at DESC,id DESC LIMIT 40 OFFSET ?2").map_err(err)?;
+  let conn=self.conn()?;let mut s=conn.prepare("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE insertion_status NOT IN ('practice','no_speech') AND (instr(lower(raw_text||' '||final_text),lower(?1))>0 OR ?1='') ORDER BY started_at DESC,id DESC LIMIT 40 OFFSET ?2").map_err(err)?;
   let rows=s.query_map(params![query,offset],|r|Ok(Entry{id:r.get(0)?,started_at:r.get(1)?,status:r.get(2)?,raw_text:r.get(3)?,final_text:r.get(4)?,insertion_status:r.get(5)?,error:r.get(6)?,samples:r.get(7)?})).map_err(err)?;
   rows.collect::<Result<Vec<_>,_>>().map_err(err)
  }
@@ -107,7 +111,7 @@ impl Store {
  }
  pub fn remove_word(&self,spoken:&str)->R<()> {if spoken.len()>128{return Err("Term exceeds limit".into())}self.conn()?.execute("DELETE FROM dictionary WHERE spoken=?1",[spoken]).map_err(err)?;Ok(())}
  pub fn recoverable(&self,id:&str)->R<bool>{self.conn()?.query_row("SELECT count(*) FROM sessions WHERE id=?1 AND status IN ('interrupted','failed') AND final_text='' AND insertion_status='none'",[id],|r|r.get::<_,i64>(0)).map(|n|n==1).map_err(err)}
- pub fn stats(&self)->R<(i64,i64)>{self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status!='practice'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)}
+ pub fn stats(&self)->R<(i64,i64)>{self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status NOT IN ('practice','no_speech')",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)}
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn uncertain_delivery_never_reposts(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("x").unwrap();s.raw("x","hello",16000).unwrap();s.final_text("x","Hello.").unwrap();s.posting("x").unwrap();assert!(s.posting("x").is_err());drop(s);let s=Store::open(&p).unwrap();let rows=s.history(0,"").unwrap();assert_eq!(rows[0].insertion_status,"uncertain");assert!(s.posting("x").is_err());drop(s);fs::remove_dir_all(p).unwrap();}}
 
@@ -139,3 +143,5 @@ mod practice_history_tests {
  use super::*;
  #[test]fn practice_is_not_a_saved_dictation(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("practice").unwrap();s.raw("practice","sample",16000).unwrap();s.final_text("practice","Sample.").unwrap();s.finish("practice","practice").unwrap();assert!(s.history(0,"").unwrap().is_empty());assert!(s.history(0,"sample").unwrap().is_empty());assert_eq!(s.stats().unwrap().0,0);drop(s);fs::remove_dir_all(p).unwrap();}
 }
+
+#[cfg(test)]mod no_speech_tests{use super::*;#[test]fn empty_result_does_not_insert_or_count(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("empty").unwrap();s.raw("empty","um",1600).unwrap();s.finish_empty("empty").unwrap();assert!(s.posting("empty").is_err());assert!(s.finish_empty("empty").is_err());assert_eq!(s.stats().unwrap().0,0);assert!(s.history(0,"").unwrap().is_empty());drop(s);fs::remove_dir_all(p).unwrap();}}

@@ -6,3 +6,6 @@ pub mod audio_spool;
 pub mod storage;
 #[path = "../../../src-tauri/src/normalization.rs"]
 pub mod normalization;
+
+#[path = "../../../src-tauri/src/audio_publication.rs"]
+pub mod audio_publication;

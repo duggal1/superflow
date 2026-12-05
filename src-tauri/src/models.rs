@@ -49,7 +49,7 @@ pub fn install(root:&Path,mut report:impl FnMut(u64,u64,&str))->R<()>{
  }
  if hashes.len()!=REQUIRED.len(){return Err("Nemotron archive is incomplete".into())}
  atomic(&root.join("asr-manifest.json"),&serde_json::to_vec(&hashes).map_err(err)?)?;
- fetch(&client,&root.join("s1.gguf"),"https://huggingface.co/superwhisper/s1-mini-GGUF/resolve/cc7cf0d8443f3bdbb21d547f83a6a43e0c1b30b9/s1-mini-q4_k_m.gguf",484219808,S1_SHA,|n|report(475274007+n,TOTAL,"S1 Mini"))?;
+ fetch(&client,&root.join("s1.gguf"),"https://huggingface.co/superwhisper/s1-mini-GGUF/resolve/cc7cf0d8443f3bdbb21d547f83a6a43e0c1b30b9/s1-mini-q4_k_m.gguf",484219808,S1_SHA,|n|report(475274007+n,TOTAL,"S1-mini by Superwhisper"))?;
  fetch(&client,&root.join("silero.onnx"),"https://huggingface.co/csukuangfj/vad/resolve/af4fcfc9b8305246b1fe2ebcaf248975673166f1/silero_vad.onnx",1807522,VAD_SHA,|n|report(475274007+484219808+n,TOTAL,"Silero VAD"))?;
  if !installed(root){return Err("Installed models failed verification".into())}
  if let Err(e)=fs::remove_file(archive){eprintln!("Model archive cleanup: {e}")}Ok(())
