@@ -1,4 +1,4 @@
-mod audio; mod audio_spool; mod capture; mod storage; mod models; mod inference; mod normalization; mod session; mod native;
+mod audio; mod audio_publication; mod audio_spool; mod capture; mod storage; mod models; mod inference; mod normalization; mod session; mod native;
 use serde::Serialize;
 use tauri::{Manager,State,AppHandle};
 use std::sync::Arc;
