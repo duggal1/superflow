@@ -15,7 +15,7 @@ fn main(){
         for path in value["paths"]["runtimeLibraryPaths"].as_array().expect("Swift runtime paths"){println!("cargo:rustc-link-search=native={}",path.as_str().expect("runtime path"));}
         println!("cargo:rustc-link-search=native={}",out.display());
         println!("cargo:rustc-link-lib=static=superflow_permissions");
-        for framework in ["AppKit","AVFoundation","ApplicationServices","CoreGraphics","IOKit","Foundation"]{println!("cargo:rustc-link-lib=framework={framework}");}
+        for framework in ["AppKit","AVFoundation","ApplicationServices","CoreGraphics","IOKit","Foundation","Carbon"]{println!("cargo:rustc-link-lib=framework={framework}");}
         println!("cargo:rustc-link-lib=dylib=swiftCore");
         println!("cargo:rustc-link-lib=dylib=swiftFoundation");
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");

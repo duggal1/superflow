@@ -47,3 +47,163 @@ public func requestPermission(_ kind: Int32, _ settings: Int32) {
         }
     }
 }
+
+import CoreGraphics
+import Carbon.HIToolbox
+
+private var hotkeyMonitor: Any?
+private var localMonitor: Any?
+private var focusAtStart: AXUIElement?
+private var focusPID: pid_t = 0
+private var pendingRestore: (() -> Void)?
+private var notch: NSPanel?
+private var notchView: PixelNotchView?
+private var keyHeld = false
+
+private func focused(_ pid: pid_t) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &value) == .success,
+          let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+private func textAttribute(_ e: AXUIElement, _ name: String) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success else { return nil }
+    return value as? String
+}
+@_cdecl("superflow_target")
+public func currentTarget() -> Int32 {
+    guard let app = NSWorkspace.shared.frontmostApplication,
+          app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return 0 }
+    focusPID = app.processIdentifier
+    focusAtStart = focused(focusPID)
+    return focusPID
+}
+@_cdecl("superflow_insert")
+public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 {
+    guard let utf8, let text = String(validatingUTF8: utf8), !text.isEmpty,
+          target > 0, target == focusPID,
+          target != ProcessInfo.processInfo.processIdentifier,
+          AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return 2 }
+    let current = focused(target)
+    if let initial = focusAtStart {
+        guard let current, CFEqual(initial, current) else { return 2 }
+    }
+    if let current, textAttribute(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return 2 }
+    let flags = CGEventSource.flagsState(.combinedSessionState)
+    guard flags.intersection([.maskCommand,.maskAlternate,.maskControl,.maskShift,.maskSecondaryFn]).isEmpty else { return 2 }
+    pendingRestore?()
+    pendingRestore = nil
+    // Snapshot every representation or refuse to touch the user's clipboard.
+    let board = NSPasteboard.general
+    let baseline = board.changeCount
+    var saved: [[(NSPasteboard.PasteboardType, Data)]] = []
+    var bytes = 0
+    for item in board.pasteboardItems ?? [] {
+        var values: [(NSPasteboard.PasteboardType, Data)] = []
+        for type in item.types {
+            guard let data = item.data(forType: type) else { return 2 }
+            bytes += data.count
+            guard bytes <= 64 * 1024 * 1024 else { return 2 }
+            values.append((type, data))
+        }
+        saved.append(values)
+    }
+    guard baseline == board.changeCount,
+          let source = CGEventSource(stateID: .combinedSessionState),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return 2 }
+    // Layout-dependent command-V needs real keyboard-layout validation before release.
+    down.flags = .maskCommand; up.flags = .maskCommand
+    func restore(_ count: Int) {
+        guard board.changeCount == count else { return }
+        board.clearContents()
+        let items = saved.map { values -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type,data) in values { item.setData(data, forType: type) }
+            return item
+        }
+        if !items.isEmpty { _ = board.writeObjects(items) }
+    }
+    board.clearContents()
+    guard board.setString(text, forType: .string) else { restore(board.changeCount); return 3 }
+    let ownChange = board.changeCount
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, !IsSecureEventInputEnabled() else { restore(ownChange); return 2 }
+    down.postToPid(target); up.postToPid(target)
+    pendingRestore = { restore(ownChange) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+        if board.changeCount == ownChange { restore(ownChange) }
+    }
+    // A successfully posted chord is not proof of delivery. Never retry it.
+    return 1
+}
+
+private final class PixelNotchView: NSView {
+    var amplitude: CGFloat = 0
+    var phase = 0
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
+        let count = 13
+        let width: CGFloat = 3
+        let pitch: CGFloat = 5
+        let start = bounds.midX - CGFloat(count - 1) * pitch / 2
+        NSColor(calibratedRed: 0.33, green: 0.60, blue: 1, alpha: 1).setFill()
+        for i in 0..<count {
+            let envelope = 0.3 + 0.7 * sin(CGFloat(i) / CGFloat(count - 1) * .pi)
+            let h = max(1, min(5, Int(amplitude * 28 * envelope)))
+            for j in 0..<h {
+                let y = bounds.midY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
+                NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width).fill()
+            }
+        }
+        let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        (text as NSString).draw(at: NSPoint(x: 12,y: bounds.midY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
+    }
+}
+private final class QuietPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+@_cdecl("superflow_notch")
+public func updateNotch(_ phase: Int32, _ level: Float) {
+    if phase == 0 { notch?.orderOut(nil); return }
+    guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else { return }
+    let hasNotch = screen.safeAreaInsets.top > 0
+    let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
+    let width = max(240, min(400, gap + 120))
+    let height = max(34, screen.safeAreaInsets.top + 24)
+    let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
+    if notch == nil {
+        let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=false;panel.hidesOnDeactivate=false
+        panel.level = NSWindow.Level(rawValue:NSWindow.Level.mainMenu.rawValue+3)
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
+        panel.ignoresMouseEvents=true
+        let view=PixelNotchView(frame:NSRect(origin:.zero,size:frame.size));view.autoresizingMask=[.width,.height]
+        panel.contentView=view;notch=panel;notchView=view
+    }
+    notch?.setFrame(frame,display:false);notchView?.phase=Int(phase)
+    notchView?.amplitude=CGFloat(max(0,min(1,level)));notchView?.needsDisplay=true
+    notch?.orderFrontRegardless()
+}
+@_cdecl("superflow_install_hotkey")
+public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) -> Void) -> Int32 {
+    if hotkeyMonitor != nil { return 1 }
+    let handler: (NSEvent) -> Void = { event in
+        guard event.keyCode == 49 else { return }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.type == .keyDown && modifiers.contains([.control,.option]) && !event.isARepeat && !keyHeld {
+            keyHeld = true;callback(1,currentTarget())
+        } else if event.type == .keyUp && keyHeld { keyHeld=false;callback(0,0) }
+    }
+    hotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.keyUp],handler:handler)
+    localMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { event in
+        handler(event);return event
+    }
+    return hotkeyMonitor == nil ? 0 : 1
+}

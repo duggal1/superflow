@@ -1,4 +1,8 @@
+mod audio; mod audio_spool; mod capture; mod storage; mod models; mod inference; mod normalization; mod session; mod native;
 use serde::Serialize;
+use tauri::{Manager,State,AppHandle};
+use std::sync::Arc;
+use session::{Runtime,Snapshot};
 #[cfg(target_os="macos")]
 unsafe extern "C" {
     fn superflow_permission_status(kind:i32)->i32;
@@ -8,8 +12,8 @@ unsafe extern "C" {
 #[serde(rename_all="camelCase")]
 struct Permissions {microphone:&'static str,accessibility:&'static str,input_monitoring:&'static str}
 #[derive(Serialize)]
-struct AppError {code:&'static str,message:&'static str,request_id:String}
-fn error(code:&'static str,message:&'static str)->AppError{AppError{code,message,request_id:format!("{:?}",std::time::SystemTime::now())}}
+struct AppError {code:&'static str,message:String,request_id:String}
+fn error(code:&'static str,message:&'static str)->AppError{AppError{code,message:message.into(),request_id:uuid::Uuid::new_v4().to_string()}}
 fn state(kind:i32)->&'static str{
     #[cfg(target_os="macos")]
     {match unsafe{superflow_permission_status(kind)}{0=>"notDetermined",1=>"granted",2=>"denied",_=>"unknown"}}
@@ -26,4 +30,22 @@ fn request_permission(permission:String,settings:bool)->Result<(),AppError>{
     #[cfg(not(target_os="macos"))]
     {let _=(kind,settings);Err(error("unsupported_platform","Permission setup requires macOS."))}
 }
-fn main(){tauri::Builder::default().invoke_handler(tauri::generate_handler![permission_status,request_permission]).run(tauri::generate_context!()).expect("Superflow runtime failed");}
+fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppError{code:"runtime_error",message,request_id:uuid::Uuid::new_v4().to_string()})}
+#[tauri::command]fn snapshot(runtime:State<'_,Arc<Runtime>>)->Result<Snapshot,AppError>{command(runtime.snapshot())}
+#[tauri::command]fn prepare_models(runtime:State<'_,Arc<Runtime>>)->Result<(),AppError>{command(runtime.prepare(true))}
+#[tauri::command]fn begin_dictation(runtime:State<'_,Arc<Runtime>>,practice:bool)->Result<(),AppError>{command(runtime.inner().start(practice,0))}
+#[tauri::command]fn end_dictation(runtime:State<'_,Arc<Runtime>>)->Result<(),AppError>{command(runtime.stop())}
+#[tauri::command]fn history(runtime:State<'_,Arc<Runtime>>,offset:u32,query:String)->Result<Vec<storage::Entry>,AppError>{command(runtime.history(offset,&query))}
+#[tauri::command]fn stats(runtime:State<'_,Arc<Runtime>>)->Result<(i64,i64),AppError>{command(runtime.store.stats())}
+#[tauri::command]fn setup_complete(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("onboarding").map(|v|v.as_deref()==Some("true")))}
+#[tauri::command]fn finish_setup(runtime:State<'_,Arc<Runtime>>,app:AppHandle)->Result<(),AppError>{
+ command((||{if runtime.snapshot()?.engine!="ready"||state(0)!="granted"||state(1)!="granted"||state(2)!="granted"||runtime.store.setting("practice_passed")?.as_deref()!=Some("true"){return Err("Finish permissions, model setup and practice first".into())}native::refresh_hotkey(&app)?;runtime.store.set("onboarding","true")})())
+}
+#[tauri::command]fn dictionary(runtime:State<'_,Arc<Runtime>>)->Result<Vec<(String,String)>,AppError>{command(runtime.store.dictionary())}
+#[tauri::command]fn add_word(runtime:State<'_,Arc<Runtime>>,spoken:String,canonical:String)->Result<(),AppError>{command(runtime.store.add_word(&spoken,&canonical))}
+fn main(){
+ tauri::Builder::default().setup(|app|{
+  let root=app.path().app_data_dir()?;let runtime=Runtime::new(root,app.handle().clone()).map_err(std::io::Error::other)?;
+  app.manage(runtime.clone());native::register(app.handle(),runtime).map_err(std::io::Error::other)?;Ok(())
+ }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word]).run(tauri::generate_context!()).expect("Superflow runtime failed");
+}

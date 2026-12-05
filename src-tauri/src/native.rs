@@ -1,0 +1,36 @@
+use crate::storage::{R,err};
+use tauri::AppHandle;
+use std::{sync::{OnceLock,Arc,mpsc},ffi::CString,time::Duration};
+static RUNTIME:OnceLock<Arc<crate::session::Runtime>>=OnceLock::new();
+#[cfg(target_os="macos")]
+unsafe extern "C"{
+ fn superflow_target()->i32;
+ fn superflow_insert(target:i32,text:*const std::ffi::c_char)->i32;
+ fn superflow_notch(phase:i32,level:f32);
+ fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
+}
+extern "C" fn hotkey(down:i32,target:i32){if let Some(r)=RUNTIME.get(){let r=r.clone();if down==1{if target!=0{if let Err(e)=r.start(false,target){r.report_error(e)}}}else if let Err(e)=r.stop(){if r.snapshot().is_ok_and(|s|s.phase=="recording"){r.report_error(e)}}}}
+pub fn register(app:&AppHandle,runtime:Arc<crate::session::Runtime>)->R<()> {
+ RUNTIME.set(runtime).map_err(|_|"Runtime already registered".to_string())?;
+ refresh_hotkey(app)
+}
+pub fn refresh_hotkey(app:&AppHandle)->R<()>{
+ #[cfg(target_os="macos")]
+ {app.run_on_main_thread(||{if unsafe{superflow_install_hotkey(hotkey)}==0{if let Some(r)=RUNTIME.get(){r.report_error("Global shortcut could not register".into())}}}).map_err(err)?;}
+ #[cfg(not(target_os="macos"))] let _=app;
+ Ok(())
+}
+pub fn target(app:&AppHandle)->R<i32>{
+ #[cfg(target_os="macos")]{let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_target()});}).map_err(err)?;rx.recv_timeout(Duration::from_secs(3)).map_err(err)}
+ #[cfg(not(target_os="macos"))]{let _=app;Ok(0)}
+}
+pub fn insert(app:&AppHandle,target:i32,text:&str)->R<String>{
+ #[cfg(target_os="macos")]{let text=CString::new(text).map_err(err)?;let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_insert(target,text.as_ptr())});}).map_err(err)?;
+ let code=rx.recv_timeout(Duration::from_secs(5)).map_err(|_|"Insertion result unknown; never automatically retry".to_string())?;
+ Ok(match code{0=>"confirmed",1=>"posted_unverified",2=>"blocked",_=>"failed_before_delivery"}.into())}
+ #[cfg(not(target_os="macos"))]{let _=(app,target,text);Ok("blocked".into())}
+}
+pub fn notch(app:&AppHandle,phase:i32,level:f32){
+ #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||unsafe{superflow_notch(phase,level)});}
+ #[cfg(not(target_os="macos"))] let _=(app,phase,level);
+}
