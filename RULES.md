@@ -1,0 +1,3 @@
+# Engineering rules
+
+Read PLAN-A.md, PLAN-B.md, DESIGN.md and REUSE.md before editing. Purpose and contract first; one owner per responsibility, fixed scales, bounded queues, typed errors, transactional/idempotent data writes. No fake status, mock production data, silent fallback, duplicate insertion, unnecessary dependencies or premature abstractions. Protect legacy data. Run build, tests, lint, typecheck, real native failure paths and visual review; report actual evidence and all blockers, never mark untested work done. No meetings before dictation acceptance. Use branches and reviewable PRs.

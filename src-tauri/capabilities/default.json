@@ -1,0 +1,10 @@
+{
+  "identifier": "main",
+  "description": "Local onboarding window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
