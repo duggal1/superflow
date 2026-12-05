@@ -207,6 +207,7 @@ private final class QuietPanel: NSPanel {
 @_cdecl("superflow_notch")
 public func updateNotch(_ phase: Int32, _ level: Float) {
     if phase == 0 { notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
+    if phase >= 3 && phase == previousNotchPhase && notch?.isVisible == false {return}
     if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
     guard let screen = captureScreen else {return}
     let changed=phase != previousNotchPhase

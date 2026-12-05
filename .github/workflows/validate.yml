@@ -21,7 +21,9 @@ jobs:
         if: always()
         with:
           name: onboarding-screenshot
-          path: onboarding.png
+          path: |
+            onboarding.png
+            dashboard.png
   core:
     runs-on: ubuntu-24.04
     steps:

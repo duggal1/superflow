@@ -27,5 +27,72 @@ try{
  await page.getByRole('heading',{name:'Speak. It types.'}).waitFor();
  await page.screenshot({path:'onboarding.png'});
  assert.deepEqual(errors,[]);
+
+ // Separate frontend contract test. These IPC doubles are not native evidence;
+ // the original test above runs the actual shader and browser without any bridge.
+ const integrated=await browser.newPage({viewport:{width:1100,height:720},reducedMotion:'reduce'});
+ const uiErrors=[];integrated.on('pageerror',e=>uiErrors.push(e.message));
+ await integrated.addInitScript(()=>{
+  let snapshot={seq:1,phase:'idle',engine:'missing',error:'',level:0,partial:'',final_text:'',insertion:'',bytes:0,total:0,model:''};
+  const handlers=new Map();let ready=false,shortcut=false,practice=false,sound=true;
+  const permissions={microphone:'granted',accessibility:'granted',inputMonitoring:'granted'};
+  const rows=[],dictionary=[];
+  const send=(name,payload)=>handlers.get(name)?.({payload});
+  const update=(values)=>{snapshot={...snapshot,...values,seq:snapshot.seq+1};send('runtime',snapshot)};
+  window.__test={update,send,rows,shortcut(){shortcut=true;send('shortcut-verified',true)}};
+  window.__TAURI__={event:{listen:async(name,handler)=>{handlers.set(name,handler);return ()=>handlers.delete(name)}},core:{invoke:async(name,args={})=>{
+   switch(name){
+    case 'permission_status':return permissions;
+    case 'snapshot':return snapshot;
+    case 'setup_complete':return ready;
+    case 'sound_enabled':return sound;
+    case 'set_sound':sound=args.enabled;return;
+    case 'shortcut_verified':return shortcut;
+    case 'arm_shortcut':shortcut=false;return;
+    case 'prepare_models':update({engine:'preparing',bytes:100,total:200,model:'Nemotron'});return;
+    case 'begin_dictation':update({phase:'recording',level:.08,partial:'',final_text:'',insertion:''});return;
+    case 'end_dictation':update({phase:'processing'});return;
+    case 'finish_setup':if(!shortcut||!practice||snapshot.engine!=='ready')throw Error('Setup incomplete');ready=true;return;
+    case 'history':return rows.filter(r=>!args.query||r.raw_text.includes(args.query));
+    case 'stats':return [rows.length,16000];
+    case 'dictionary':return dictionary;
+    case 'add_word':dictionary.push([args.spoken,args.canonical]);return;
+    case 'remove_word':{const i=dictionary.findIndex(x=>x[0]===args.spoken);if(i>=0)dictionary.splice(i,1);return;}
+    case 'legacy_status':return 'not_found';
+    default:throw Error('Unexpected IPC '+name);
+   }
+  }}};
+  window.__test.finishPractice=()=>{practice=true;update({phase:'complete',final_text:'A real transcript contract.',insertion:'practice',level:0})};
+ });
+ await integrated.goto('http://127.0.0.1:'+server.address().port);
+ await integrated.getByRole('button',{name:'Get started'}).click();
+ await integrated.getByRole('button',{name:'Continue'}).click();
+ await integrated.getByRole('button',{name:'Download models'}).click();
+ await integrated.waitForFunction(()=>document.querySelector('#transfer-fill')?.style.getPropertyValue('--progress')==='0.5');
+ await integrated.evaluate(()=>window.__test.update({engine:'ready',bytes:200,total:200}));
+ await integrated.getByRole('button',{name:'Continue'}).click();
+ await integrated.getByRole('button',{name:'Test shortcut'}).click();
+ await integrated.evaluate(()=>window.__test.shortcut());
+ await integrated.getByRole('button',{name:'Continue'}).click();
+ await integrated.getByRole('button',{name:'Start recording'}).click();
+ await integrated.getByRole('button',{name:'Stop recording'}).click();
+ await integrated.evaluate(()=>window.__test.finishPractice());
+ await integrated.getByRole('button',{name:'Continue'}).click();
+ await integrated.getByRole('button',{name:'Open Superflow'}).click();
+ await integrated.getByRole('heading',{name:'Dashboard'}).waitFor();
+ await integrated.getByText('No dictations yet.').waitFor();
+ await integrated.screenshot({path:'dashboard.png'});
+ await integrated.getByRole('button',{name:'History',exact:true}).click();
+ await integrated.getByRole('heading',{name:'History'}).waitFor();
+ await integrated.getByRole('button',{name:'Settings',exact:true}).click();
+ await integrated.getByRole('heading',{name:'Settings'}).waitFor();
+ await integrated.getByRole('textbox',{name:'Spoken phrase'}).fill('super flow');
+ await integrated.getByRole('textbox',{name:'Preferred spelling'}).fill('Superflow');
+ await integrated.getByRole('button',{name:'Add',exact:true}).click();
+ await integrated.getByText('super flow',{exact:true}).waitFor();
+ await integrated.getByRole('button',{name:'Remove',exact:true}).click();
+ await integrated.getByText('No custom terms.').waitFor();
+ assert.deepEqual(uiErrors,[]);
+ console.log('Frontend IPC contract: full onboarding, practice, dashboard, empty history and dictionary CRUD passed (native not simulated as proof)');
  console.log('Browser smoke: shader, dark onboarding, blocked native permissions, back navigation passed');
 }finally{await browser?.close();server.close()}

@@ -49,7 +49,7 @@ function renderSetup(animate=false){
  if(step===3){
   content.append(el('p','Hold the shortcut, then release it.','intro'),el('div','⌃  ⌥  Space','key'));
   const note=el('p',shortcutPassed?'Shortcut verified.':shortcutArmed?'Waiting for your shortcut…':'Test the system shortcut.','status-line');content.append(note);
-  next.textContent=shortcutPassed?'Continue':shortcutArmed?'Listening for shortcut…':'Test shortcut';next.disabled=busy||shortcutArmed||!invoke
+  next.textContent=shortcutPassed?'Continue':shortcutArmed?'Try shortcut again':'Test shortcut';next.disabled=busy||!invoke
  }
  if(step===4){
   content.append(el('p','Speak a sentence to test the local engine.','intro'));appendMeter(content);

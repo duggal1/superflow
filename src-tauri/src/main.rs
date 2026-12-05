@@ -39,7 +39,7 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]fn stats(runtime:State<'_,Arc<Runtime>>)->Result<(i64,i64),AppError>{command(runtime.store.stats())}
 #[tauri::command]fn setup_complete(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("onboarding").map(|v|v.as_deref()==Some("true")))}
 #[tauri::command]async fn finish_setup(runtime:State<'_,Arc<Runtime>>,app:AppHandle)->Result<(),AppError>{
- command((||{if runtime.snapshot()?.engine!="ready"||state(0)!="granted"||state(1)!="granted"||state(2)!="granted"||runtime.store.setting("practice_passed")?.as_deref()!=Some("true")||runtime.store.setting("shortcut_verified")?.as_deref()!=Some("true"){return Err("Finish permissions, model setup and practice first".into())}native::refresh_hotkey(&app)?;runtime.store.set("onboarding","true")})())
+ command((||{if runtime.snapshot()?.engine!="ready"||state(0)!="granted"||state(1)!="granted"||state(2)!="granted"||runtime.store.setting("practice_passed")?.as_deref()!=Some("true")||runtime.store.setting("shortcut_verified")?.as_deref()!=Some("true"){return Err("Finish permissions, model setup, shortcut verification and practice first".into())}native::refresh_hotkey(&app)?;runtime.store.set("onboarding","true")})())
 }
 #[tauri::command]async fn copy_text(app:AppHandle,text:String)->Result<(),AppError>{if text.len()>1024*1024{return command(Err("Text exceeds clipboard limit".into()))}command(native::copy(&app,&text))}
 #[tauri::command]async fn play_audio(runtime:State<'_,Arc<Runtime>>,id:String,app:AppHandle)->Result<(),AppError>{command(runtime.play_audio(&id,&app))}
@@ -51,7 +51,7 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]fn set_sound(runtime:State<'_,Arc<Runtime>>,enabled:bool)->Result<(),AppError>{command(runtime.store.set("sound",if enabled{"true"}else{"false"}))}
 #[tauri::command]fn legacy_status(runtime:State<'_,Arc<Runtime>>)->Result<String,AppError>{command(runtime.store.setting("legacy_import").map(|v|v.unwrap_or_else(||"not_found".into())))}
 #[tauri::command]async fn arm_shortcut(runtime:State<'_,Arc<Runtime>>,app:AppHandle)->Result<(),AppError>{
- command((||{if state(1)!="granted"||state(2)!="granted"{return Err("Grant shortcut permissions first".into())}native::refresh_hotkey(&app)?;native::arm_shortcut();runtime.store.set("shortcut_verified","false")})())
+ command((||{if state(1)!="granted"||state(2)!="granted"{return Err("Grant shortcut permissions first".into())}native::refresh_hotkey(&app)?;runtime.store.set("shortcut_verified","false")?;native::arm_shortcut();Ok(())})())
 }
 #[tauri::command]fn shortcut_verified(runtime:State<'_,Arc<Runtime>>)->Result<bool,AppError>{command(runtime.store.setting("shortcut_verified").map(|v|v.as_deref()==Some("true")))}
 fn main(){
