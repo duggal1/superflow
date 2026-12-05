@@ -22,7 +22,7 @@ const formatError=e=>e?.message||String(e);
 function el(tag,text='',cls=''){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,action,cls='secondary'){const n=el('button',text,cls);n.type='button';n.addEventListener('click',action);return n}
 function say(message=''){status.textContent=message}
-function toast(message,critical=false){clearTimeout(toastTimer);const node=$('toast');node.textContent=message;node.dataset.tone=critical?'critical':'normal';node.hidden=false;toastAnimation?.cancel();if(!matchMedia('(prefers-reduced-motion: reduce)').matches){toastAnimation=node.animate([{opacity:0,transform:'translate(-50%,8px) scale(.97)'},{opacity:1,transform:'translate(-50%,0) scale(1)'}],{duration:320,easing:'cubic-bezier(.19,1,.22,1)'})}if(critical)void playSound('needs');toastTimer=setTimeout(()=>node.hidden=true,critical?6000:4000)}
+function toast(message,critical=false,glyph=critical?'attention':'complete'){clearTimeout(toastTimer);const node=$('toast');node.replaceChildren(pixelIcon(glyph),document.createTextNode(message));node.dataset.tone=critical?'critical':'normal';node.hidden=false;toastAnimation?.cancel();if(!matchMedia('(prefers-reduced-motion: reduce)').matches){toastAnimation=node.animate([{opacity:0,transform:'translate(-50%,8px) scale(.97)'},{opacity:1,transform:'translate(-50%,0) scale(1)'}],{duration:320,easing:'cubic-bezier(.19,1,.22,1)'})}if(critical)void playSound('needs');toastTimer=setTimeout(()=>node.hidden=true,critical?6000:4000)}
 function resetMeter(){activeMeter?.destroy();activeMeter=null}
 function appendMeter(parent){resetMeter();activeMeter=meter();parent.append(activeMeter.canvas);activeMeter.set(runtime.level)}
 async function call(name,args={}){if(!invoke)throw Error('Open the macOS application to use the local engine.');return invoke(name,args)}
@@ -139,7 +139,7 @@ function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;blockSound(active()||processing());
  if(s.phase==='complete'&&s.insertion==='practice')practicePassed=true;
- if(old.phase!==s.phase&&s.phase==='complete'&&s.milestone&&!['blocked','failed_before_delivery','posted_unverified'].includes(s.insertion))toast('You reached '+Number(s.milestone).toLocaleString()+' words');
+ if(old.phase!==s.phase&&s.phase==='complete'&&s.milestone&&!['blocked','failed_before_delivery','posted_unverified'].includes(s.insertion))toast('You reached '+Number(s.milestone).toLocaleString()+' words',false,'milestone');
  activeMeter?.set(s.level);
  if(view==='setup'){
   if(step===2){if(old.engine!==s.engine)renderSetup();else updateTransfer()}
@@ -190,6 +190,7 @@ async function loadHistory(){const token=++historyGeneration;try{const offset=pa
 async function loadDictionary(){try{const rows=await call('dictionary');if(!$('dictionary'))return;$('dictionary').replaceChildren(...(rows.length?rows.map(([a,b])=>{const row=el('div','','permission');row.append(el('span',a),el('span',b,'detail'),btn('Remove',async()=>{try{await call('remove_word',{spoken:a});await loadDictionary()}catch(e){toast(formatError(e),true)}}));return row}):[el('div','No custom terms.','empty')]))}catch(e){toast(formatError(e),true)}}
 window.addEventListener('focus',()=>{if(view==='setup'&&step>0||view==='workspace')void refresh()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(view==='setup'&&step>0||view==='workspace'))void refresh()});
+$('setup-wordmark').prepend(pixelIcon('mark'));
 renderSetup();
 if(invoke){
  native.event.listen('runtime',event=>applySnapshot(event.payload)).then(()=>refreshRuntime()).catch(e=>say(formatError(e)));

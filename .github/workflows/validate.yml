@@ -29,6 +29,7 @@ jobs:
             dashboard.png
             settings.png
             permissions.png
+            milestone.png
   core:
     runs-on: ubuntu-24.04
     steps:

@@ -19,6 +19,9 @@ try{
  await page.getByRole('heading',{name:'Speak. It types.'}).waitFor();
  const classic=await page.evaluate(async()=>{const {synth}=await import('./sound.js');const ctx=new OfflineAudioContext(1,720,48000);const buffer=synth(ctx,'classic');const samples=buffer.getChannelData(0);return {length:samples.length,firstPeak:samples[15],halfPeak:samples[375],last:samples.at(-1)}});
  assert.equal(classic.length,720);assert.ok(Math.abs(classic.firstPeak-(.4*(1-15/720)))<1e-6);assert.ok(Math.abs(classic.halfPeak-(.4*(1-375/720)))<1e-6);assert.ok(Math.abs(classic.last)<.001);
+ const iconAudit=await page.evaluate(async()=>{const {glyphs,pixelIcon}=await import('./icons.js');return Object.entries(glyphs).map(([name,rows])=>({name,valid:rows.length===9&&rows.every(row=>/^[01]{9}$/.test(row)),path:pixelIcon(name).querySelector('path').getAttribute('d')}))});
+ assert.ok(iconAudit.every(i=>i.valid&&i.path.length>0));assert.equal(new Set(iconAudit.map(i=>i.path)).size,iconAudit.length);
+ assert.equal(await page.locator('#setup-wordmark [data-glyph=mark]').count(),1);
  const pixels=await page.locator('#art').evaluate(canvas=>{const gl=canvas.getContext('webgl2');if(!gl||canvas.hidden)return 0;const data=new Uint8Array(4*canvas.width*canvas.height);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);const colors=new Set();for(let i=0;i<data.length;i+=128)colors.add(data[i]+','+data[i+1]+','+data[i+2]);return colors.size});
  assert.ok(pixels>20,'Real artwork shader must render varied colors: '+pixels+'; '+errors.join('\n'));
  await page.getByRole('button',{name:'Get started'}).click();
@@ -118,6 +121,8 @@ try{
  await integrated.evaluate(()=>window.__test.update({phase:'recording',level:.1}));
  await integrated.evaluate(()=>window.__test.update({phase:'complete',milestone:1000,insertion:'saved',level:0}));
  await integrated.getByText('You reached 1,000 words',{exact:true}).waitFor();
+ assert.equal(await integrated.locator('#toast svg[data-glyph=milestone]').count(),1);
+ await integrated.screenshot({path:'milestone.png'});
  assert.equal(await integrated.locator('.settings-group').count(),3);
  assert.equal(await integrated.locator('.nav svg[shape-rendering=crispEdges]').count(),3);
  assert.equal(await integrated.locator('.permission small').count(),0);
