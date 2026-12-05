@@ -235,6 +235,8 @@ private final class PixelNotchView: NSView {
     private var shown: CGFloat = 0
     private var trail = [CGFloat](repeating:0,count:8)
     private var timer: Timer?
+    private let topEdge=NSGradient(starting:NSColor.white.withAlphaComponent(0.08),ending:NSColor.clear)
+    private let bottomEdge=NSGradient(starting:NSColor.clear,ending:NSColor.black.withAlphaComponent(0.35))
     override var isFlipped: Bool { true }
     func update(phase:Int,level:CGFloat) {
         self.phase=phase;amplitude=phase == 1 ? level : 0
@@ -259,9 +261,8 @@ private final class PixelNotchView: NSView {
         // Inset lighting clipped to the panel: no outline or external shadow.
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(roundedRect:bounds,xRadius:20,yRadius:20).addClip()
-        let edge=NSGradient(starting:NSColor.white.withAlphaComponent(0.08),ending:NSColor.clear)
-        edge?.draw(in:NSRect(x:0,y:0,width:bounds.width,height:8),angle:90)
-        NSGradient(starting:NSColor.clear,ending:NSColor.black.withAlphaComponent(0.35))?.draw(in:NSRect(x:0,y:bounds.height-10,width:bounds.width,height:10),angle:90)
+        topEdge?.draw(in:NSRect(x:0,y:0,width:bounds.width,height:8),angle:90)
+        bottomEdge?.draw(in:NSRect(x:0,y:bounds.height-10,width:bounds.width,height:10),angle:90)
         NSGraphicsContext.restoreGraphicsState()
         let centerY=hardwareInset+(bounds.height-hardwareInset)/2
         let count=15, pixel:CGFloat=2, pitch:CGFloat=3

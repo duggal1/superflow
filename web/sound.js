@@ -1,17 +1,17 @@
 // One bounded audio lane. Classic is the exact requested oscillator envelope.
 const files={done:'confirm-choice',needs:'control-invalid'};
 const cues=new Set(['classic','select','mech','done','needs']);
-let context=null,enabled=false,blocked=false,playing=null,serial=0,priority=0;
+let context=null,enabled=false,blocked=false,playing=null,serial=0,priority=0,pendingRank=0;
 const buffers=new Map();
 export function blockSound(value){blocked=value;if(blocked)silence()}
 export function setSound(value){enabled=Boolean(value);if(!enabled)silence()}
-function silence(){serial++;if(playing){playing.stop();playing=null}priority=0}
+function silence(){serial++;if(playing){playing.stop();playing=null}priority=0;pendingRank=0}
 async function prepare(){
  if(!context)context=new AudioContext();
  if(context.state==='suspended')await context.resume();
  return context;
 }
-function synth(ctx,id){
+export function synth(ctx,id){
  const duration=id==='classic'?.015:id==='select'?.045:.035;
  const buffer=ctx.createBuffer(1,Math.ceil(duration*ctx.sampleRate),ctx.sampleRate),out=buffer.getChannelData(0);
  // Original select/mechanical gestures, not extracted Hey Pierro recipes.
@@ -34,13 +34,13 @@ export async function unlockSound(){if(!enabled||blocked)return;try{const ctx=aw
 export async function playSound(id,{preview=false,hover=false}={}){
  if(!cues.has(id)||blocked||(!enabled&&!preview))return;
  const rank=hover?1:preview?3:id==='needs'?4:id==='done'?3:2;
- if(playing&&rank<priority)return;
- const request=++serial;
+ if(rank<Math.max(priority,pendingRank))return;
+ const request=++serial;pendingRank=rank;
  try{
   const ctx=await prepare(),buffer=await bufferFor(ctx,id);
   if(request!==serial||blocked||(!enabled&&!preview)||ctx.state!=='running'||(playing&&rank<priority))return;
   if(playing)playing.stop();
-  const source=ctx.createBufferSource(),gain=ctx.createGain();source.buffer=buffer;gain.gain.value=hover?.25:files[id]?.65:1;source.connect(gain).connect(ctx.destination);playing=source;priority=rank;
+  const source=ctx.createBufferSource(),gain=ctx.createGain();source.buffer=buffer;gain.gain.value=hover ? .25 : files[id] ? .65 : 1;source.connect(gain).connect(ctx.destination);playing=source;priority=rank;
   source.onended=()=>{if(playing===source){playing=null;priority=0}source.disconnect();gain.disconnect()};source.start();
- }catch(e){if(preview)throw e;console.warn('Interface sound unavailable',e)}
+ }catch(e){if(preview)throw e;console.warn('Interface sound unavailable',e)}finally{if(request===serial)pendingRank=0}
 }

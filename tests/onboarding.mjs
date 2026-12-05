@@ -17,6 +17,8 @@ try{
  const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
  await page.goto('http://127.0.0.1:'+server.address().port);
  await page.getByRole('heading',{name:'Speak. It types.'}).waitFor();
+ const classic=await page.evaluate(async()=>{const {synth}=await import('./sound.js');const ctx=new OfflineAudioContext(1,720,48000);const buffer=synth(ctx,'classic');const samples=buffer.getChannelData(0);return {length:samples.length,firstPeak:samples[15],halfPeak:samples[375],last:samples.at(-1)}});
+ assert.equal(classic.length,720);assert.ok(Math.abs(classic.firstPeak-(.4*(1-15/720)))<1e-6);assert.ok(Math.abs(classic.halfPeak-(.4*(1-375/720)))<1e-6);assert.ok(Math.abs(classic.last)<.001);
  const pixels=await page.locator('#art').evaluate(canvas=>{const gl=canvas.getContext('webgl2');if(!gl||canvas.hidden)return 0;const data=new Uint8Array(4*canvas.width*canvas.height);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);const colors=new Set();for(let i=0;i<data.length;i+=128)colors.add(data[i]+','+data[i+1]+','+data[i+2]);return colors.size});
  assert.ok(pixels>20,'Real artwork shader must render varied colors: '+pixels+'; '+errors.join('\n'));
  await page.getByRole('button',{name:'Get started'}).click();
@@ -110,6 +112,7 @@ try{
  await integrated.getByRole('button',{name:'General',exact:true}).click();
  assert.equal(await integrated.getByRole('button',{name:/Preview .* sound/}).count(),5);
  await integrated.getByRole('button',{name:'Mechanical',exact:true}).click();
+ assert.equal(await integrated.evaluate(()=>localStorage.getItem('superflow.hoverCue')),'mech');
  assert.equal(await integrated.getByRole('button',{name:'Mechanical',exact:true}).getAttribute('aria-pressed'),'true');
  await integrated.getByRole('button',{name:'Preview click sound'}).click();
  await integrated.evaluate(()=>window.__test.update({phase:'recording',level:.1}));

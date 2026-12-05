@@ -28,6 +28,7 @@ extern "C" fn hotkey(down:i32,target:i32){
   let r=r.clone();
   if down==1{
    if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){
+    #[cfg(target_os="macos")] unsafe{superflow_feedback(std::ptr::null(),0)}
     match r.start(crate::session::Purpose::External(target)){Ok(())=>OWNS.store(true,Ordering::Release),Err(e)=>r.report_error(e)}
    }
   }else if OWNS.swap(false,Ordering::AcqRel){let _=r.stop();}

@@ -13,7 +13,7 @@ let pendingPermission=null,permissionNotice='';
 let hoverCue='classic';try{if(localStorage.getItem('superflow.hoverCue')==='mech')hoverCue='mech'}catch{}
 let lastHover=-Infinity;
 let soundEnabled=false,shortcutPassed=false,shortcutArmed=false;
-let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[];
+let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[],toastAnimation=null;
 const art=mountArt($('art'));
 const active=()=>['starting','recording'].includes(runtime.phase);
 const processing=()=>['processing','normalizing','inserting'].includes(runtime.phase);
@@ -22,7 +22,7 @@ const formatError=e=>e?.message||String(e);
 function el(tag,text='',cls=''){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,action,cls='secondary'){const n=el('button',text,cls);n.type='button';n.addEventListener('click',action);return n}
 function say(message=''){status.textContent=message}
-function toast(message,critical=false){clearTimeout(toastTimer);const node=$('toast');node.textContent=message;node.dataset.tone=critical?'critical':'normal';node.hidden=false;node.classList.remove('notice-enter');void node.offsetWidth;node.classList.add('notice-enter');if(critical)void playSound('needs');toastTimer=setTimeout(()=>node.hidden=true,critical?6000:4000)}
+function toast(message,critical=false){clearTimeout(toastTimer);const node=$('toast');node.textContent=message;node.dataset.tone=critical?'critical':'normal';node.hidden=false;toastAnimation?.cancel();if(!matchMedia('(prefers-reduced-motion: reduce)').matches){toastAnimation=node.animate([{opacity:0,transform:'translate(-50%,8px) scale(.97)'},{opacity:1,transform:'translate(-50%,0) scale(1)'}],{duration:320,easing:'cubic-bezier(.19,1,.22,1)'})}if(critical)void playSound('needs');toastTimer=setTimeout(()=>node.hidden=true,critical?6000:4000)}
 function resetMeter(){activeMeter?.destroy();activeMeter=null}
 function appendMeter(parent){resetMeter();activeMeter=meter();parent.append(activeMeter.canvas);activeMeter.set(runtime.level)}
 async function call(name,args={}){if(!invoke)throw Error('Open the macOS application to use the local engine.');return invoke(name,args)}
@@ -126,7 +126,7 @@ async function advance(){
 function soundTarget(target){const b=target instanceof Element?target.closest('button'):null;return b&&!b.disabled&&!b.classList.contains('sound-preview')&&b.id!=='record-button'&&!(step===4&&b===next)&&!active()&&!processing()?b:null}
 document.addEventListener('pointerdown',()=>void unlockSound(),{passive:true});
 document.addEventListener('pointerover',event=>{
- const b=soundTarget(event.target);if(!b||event.pointerType!=='mouse'||b.contains(event.relatedTarget)||performance.now()-lastHover<90)return;
+ const b=soundTarget(event.target);if(!b||event.pointerType!=='mouse'||(event.relatedTarget instanceof Node&&b.contains(event.relatedTarget))||performance.now()-lastHover<90)return;
  lastHover=performance.now();void playSound(hoverCue,{hover:true});
 },{passive:true});
 document.addEventListener('click',event=>{
