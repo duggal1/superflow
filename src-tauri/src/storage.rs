@@ -111,7 +111,7 @@ impl Store {
  }
  pub fn remove_word(&self,spoken:&str)->R<()> {if spoken.len()>128{return Err("Term exceeds limit".into())}self.conn()?.execute("DELETE FROM dictionary WHERE spoken=?1",[spoken]).map_err(err)?;Ok(())}
  pub fn recoverable(&self,id:&str)->R<bool>{self.conn()?.query_row("SELECT count(*) FROM sessions WHERE id=?1 AND status IN ('interrupted','failed') AND final_text='' AND insertion_status='none'",[id],|r|r.get::<_,i64>(0)).map(|n|n==1).map_err(err)}
- pub fn stats(&self)->R<(i64,i64)>{self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status!='practice'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)}
+ pub fn stats(&self)->R<(i64,i64)>{self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status NOT IN ('practice','no_speech')",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)}
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn uncertain_delivery_never_reposts(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("x").unwrap();s.raw("x","hello",16000).unwrap();s.final_text("x","Hello.").unwrap();s.posting("x").unwrap();assert!(s.posting("x").is_err());drop(s);let s=Store::open(&p).unwrap();let rows=s.history(0,"").unwrap();assert_eq!(rows[0].insertion_status,"uncertain");assert!(s.posting("x").is_err());drop(s);fs::remove_dir_all(p).unwrap();}}
 
