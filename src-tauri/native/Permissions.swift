@@ -199,31 +199,65 @@ public func verifyInsert() -> Int32 {
     return 1
 }
 
+// Same native material configuration as Lumen's FrostView.
+private final class NotchGlass: NSVisualEffectView {
+    override init(frame: NSRect) {
+        super.init(frame:frame)
+        material = .popover
+        blendingMode = .behindWindow
+        state = .active
+        isEmphasized = false
+        appearance = NSAppearance(named:.darkAqua)
+        wantsLayer = true
+        layer?.cornerRadius = 20
+        layer?.masksToBounds = true
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+}
 private final class PixelNotchView: NSView {
     var amplitude: CGFloat = 0
     var phase = 0
     var hardwareInset: CGFloat = 0
+    private var shown: CGFloat = 0
+    private var trail = [CGFloat](repeating:0,count:8)
+    private var timer: Timer?
     override var isFlipped: Bool { true }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
-        let centerY = hardwareInset + (bounds.height - hardwareInset)/2
-        let count = 13
-        let width: CGFloat = 3
-        let pitch: CGFloat = 5
-        let start = bounds.maxX - 16 - CGFloat(count - 1) * pitch - width
-        NSColor(calibratedRed: 0.33, green: 0.60, blue: 1, alpha: 1).setFill()
-        for i in 0..<count {
-            let envelope = 0.3 + 0.7 * sin(CGFloat(i) / CGFloat(count - 1) * .pi)
-            let h = max(1, min(5, Int(amplitude * 28 * envelope)))
-            for j in 0..<h {
-                let y = centerY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
-                NSBezierPath(rect: NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width)).fill()
+    func update(phase:Int,level:CGFloat) {
+        self.phase=phase;amplitude=phase == 1 ? level : 0
+        if phase != 1 {stop();needsDisplay=true;return}
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {shown=amplitude;trail=[CGFloat](repeating:shown,count:8);timer?.invalidate();timer=nil;needsDisplay=true;return}
+        if timer == nil {
+            let tick=Timer(timeInterval:1.0/60.0,repeats:true){[weak self] _ in self?.advance()}
+            timer=tick;RunLoop.main.add(tick,forMode:.common)
+        }
+    }
+    func stop(){timer?.invalidate();timer=nil;shown=0;amplitude=0;trail=[CGFloat](repeating:0,count:8)}
+    private func advance(){
+        shown += (amplitude-shown)*(amplitude>shown ? 0.61 : 0.24)
+        if shown<0.001 {shown=0}
+        trail.removeLast();trail.insert(shown,at:0);needsDisplay=true
+        if shown == 0 && amplitude == 0 && trail.allSatisfy({$0 == 0}) {timer?.invalidate();timer=nil}
+    }
+    override func draw(_ dirtyRect:NSRect){
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            NSColor.black.setFill();NSBezierPath(roundedRect:bounds,xRadius:20,yRadius:20).fill()
+        }
+        let centerY=hardwareInset+(bounds.height-hardwareInset)/2
+        let count=15, pixel:CGFloat=2, pitch:CGFloat=3
+        let start=bounds.maxX-12-CGFloat(count-1)*pitch-pixel
+        let scale=window?.backingScaleFactor ?? 1
+        func snap(_ n:CGFloat)->CGFloat{(n*scale).rounded()/scale}
+        for i in 0..<count{
+            let distance=abs(i-count/2),value=distance == 0 ? shown : trail[distance-1]
+            let half=min(4,max(0,Int((sqrt(value)*6).rounded())))
+            for y in -half...half{
+                let rgb: (CGFloat,CGFloat,CGFloat)=half == 0 ? (49,85,143) : abs(y)==half ? (147,197,253) : (37,99,235)
+                NSColor(srgbRed:rgb.0/255,green:rgb.1/255,blue:rgb.2/255,alpha:1).setFill()
+                NSBezierPath(rect:NSRect(x:snap(start+CGFloat(i)*pitch),y:snap(centerY+CGFloat(y)*pitch-pixel/2),width:pixel,height:pixel)).fill()
             }
         }
-        let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
-        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        (text as NSString).draw(at: NSPoint(x: 12,y: centerY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
+        let text=phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
+        (text as NSString).draw(at:NSPoint(x:12,y:centerY-7),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white])
     }
 }
 private final class QuietPanel: NSPanel {
@@ -233,7 +267,7 @@ private final class QuietPanel: NSPanel {
 }
 @_cdecl("superflow_notch")
 public func updateNotch(_ phase: Int32, _ level: Float) {
-    if phase == 0 { notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
+    if phase == 0 { notchView?.stop();notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
     if phase >= 3 && phase == previousNotchPhase && notch?.isVisible == false {return}
     if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
     guard let screen = captureScreen else {return}
@@ -242,8 +276,8 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
     if changed {notchGeneration &+= 1}
     let hasNotch = screen.safeAreaInsets.top > 0
     let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
-    let width = max(240, min(400, gap + 120))
-    let height = max(36, screen.safeAreaInsets.top + 34)
+    let width = max(164, min(360, gap + (phase >= 3 ? 112 : 88)))
+    let height = max(32, screen.safeAreaInsets.top + (phase >= 3 ? 38 : 30))
     let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
     if notch == nil {
         let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -252,16 +286,16 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
         panel.ignoresMouseEvents=true
         let view=PixelNotchView(frame:NSRect(origin:.zero,size:frame.size));view.autoresizingMask=[.width,.height]
-        panel.contentView=view;notch=panel;notchView=view
+        let glass=NotchGlass(frame:NSRect(origin:.zero,size:frame.size));glass.addSubview(view);panel.contentView=glass;notch=panel;notchView=view
     }
-    if notch?.frame != frame {notch?.setFrame(frame,display:false)};notchView?.phase=Int(phase)
+    if notch?.frame != frame {notch?.setFrame(frame,display:false)}
     notchView?.hardwareInset=screen.safeAreaInsets.top
-    notchView?.amplitude=CGFloat(max(0,min(1,level)));notchView?.needsDisplay=true
+    notchView?.update(phase:Int(phase),level:CGFloat(max(0,min(1,level))))
     if notch?.isVisible != true {notch?.orderFrontRegardless()}
     if changed && phase >= 3 {
         let generation=notchGeneration
-        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 4.0 : 1.6)) {
-            guard generation == notchGeneration else {return};notch?.orderOut(nil);captureScreen=nil
+        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 5.0 : 2.4)) {
+            guard generation == notchGeneration else {return};notchView?.stop();notch?.orderOut(nil);captureScreen=nil
         }
     }
 }

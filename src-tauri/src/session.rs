@@ -59,16 +59,16 @@ impl Runtime{
   self.store.begin(&id)?;
   let stop=Arc::new(AtomicBool::new(false));let done=Arc::new(AtomicBool::new(false));let (result_tx,result_rx)=mpsc::sync_channel(1);
   i.active=Some(Active{stop:stop.clone()});i.snapshot.id=Some(id.clone());i.snapshot.phase="starting".into();
-  i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.error.clear();i.snapshot.insertion.clear();i.snapshot.level=0.;
+  i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.error.clear();i.snapshot.insertion.clear();i.snapshot.level=0.;i.snapshot.speech=false;
   let worker=self.clone();let d=dir.clone();let finish=done.clone();let capture_id=id.clone();let start_id=id.clone();
   let capture_thread=thread::Builder::new().name("superflow-capture".into()).spawn(move||{
    let mut last=Instant::now()-Duration::from_millis(33);
-   let result=capture::capture(&d,stop,
+   let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||capture::capture(&d,stop,
     ||worker.update_session(&start_id,|i|{if i.snapshot.phase=="starting"{i.snapshot.phase="recording".into()}}),
-    |level,_|{if last.elapsed()>=Duration::from_millis(30){last=Instant::now();worker.update_session(&capture_id,|i|{if i.snapshot.phase=="recording"{i.snapshot.level=level}})}});
+    |level,_|{if last.elapsed()>=Duration::from_millis(30){last=Instant::now();worker.update_session(&capture_id,|i|{if i.snapshot.phase=="recording"{i.snapshot.level=level}})}}))).unwrap_or_else(|_|Err("Capture worker stopped unexpectedly; journal retained".into()));
    let _=result_tx.send(result);finish.store(true,Ordering::Release);
   });
-  if let Err(ref e)=capture_thread{i.active=None;i.snapshot.phase="failed".into();self.store.fail(&id,&e.to_string())?;return Err(e.to_string())}
+  if let Err(ref e)=capture_thread{i.active=None;i.snapshot.phase="failed".into();i.snapshot.error=e.to_string();self.store.fail(&id,&e.to_string())?;self.publish(&mut i);return Err(e.to_string())}
   if self.tx.try_send(Job::Record{id:id.clone(),dir,done,capture_result:Some(result_rx),purpose}).is_err(){
    if let Some(a)=i.active.as_ref(){a.stop.store(true,Ordering::Release)}
    i.snapshot.phase="failed".into();self.store.fail(&id,"Inference worker unavailable")?;
@@ -138,6 +138,7 @@ impl Runtime{
   }}
  }
  pub fn play_audio(&self,id:&str,app:&AppHandle)->R<()>{
+  if self.inner.lock().map_err(err)?.active.is_some(){return Err("Finish dictation before playing audio".into())}
   let id=uuid::Uuid::parse_str(id).map_err(err)?.to_string();
   let row=self.store.get_entry(&id)?;if ["recording","processing","inserting"].contains(&row.status.as_str()){return Err("Wait until recording ends".into())}
   let dir=self.root.join("sessions").join(id);let samples=crate::audio_spool::checkpoint(&dir)?;let path=dir.join("playback.wav");

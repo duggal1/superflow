@@ -7,3 +7,5 @@ Use the supplied ux-taste.md and html-design/ux-dashboard-taste.html for spatial
 
 ## Latest Superflow product overrides
 Black canvas #000; cards neutral 950 #0A0A0A, internal controls neutral 925 #101010, hover neutral 910 #141414, outside controls neutral 940 #0D0D0D. Overrides generic descending nesting and black primary rules. Primary blue #2563EB, hover #3B82F6, inset glow, waveform tips #93C5FD. Exact legacy serif TRJNDaVinci-Italic-Trial referenced as local face pending redistribution rights. Instrument Sans local UI face. Integral pixel glyphs, Pixelated cursor pack, no default descriptions. Sidebar CSS material approximation. Settings categories General, Engine, Dictionary.
+
+Native notch uses Lumen's .popover/.behindWindow/.active material, 20pt radius, no outer shadow. Measured center-out trail, 60 Hz scheduling target, nonactivating panel, compact recording and expanded terminal notice. Reduced transparency draws opaque black; reduced motion uses current measured value.

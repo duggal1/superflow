@@ -64,10 +64,12 @@ pub fn inspect(input:&str,output:&str)->R<String>{
  let output=format(output);
  if output.is_empty(){return Err("S1 returned no text".into())}
  if output.contains("<|im_")||output.contains("<think>"){return Err("S1 returned template markers".into())}
- let literal=Regex::new(r"https?://[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
+ let literal=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
  let list=Regex::new(r"(?m)^\s*\d{1,3}[.)]\s+").map_err(crate::storage::err)?;
  let count=|s:&str|{let s=list.replace_all(s,"");let mut counts=BTreeMap::new();for m in literal.find_iter(&s){*counts.entry(m.as_str().to_owned()).or_insert(0usize)+=1}counts};
- if count(input)!=count(&output){return Err("Cleanup changed or duplicated protected quantities or identifiers".into())}
+ if count(input)!=count(&output){return Err("Cleanup changed protected quantities, paths, code or identifiers".into())}
+ let negation=Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b").map_err(crate::storage::err)?;
+ if negation.find_iter(input).count()!=negation.find_iter(&output).count(){return Err("Cleanup changed negation; original retained".into())}
  let word_count=input.split_whitespace().count();
  if word_count>12&&output.split_whitespace().count()*2<word_count{return Err("Cleanup unexpectedly truncated the dictation".into())}
  let mut previous="";for line in output.lines().map(str::trim).filter(|l|!l.is_empty()){if line==previous&&line.len()>16{return Err("Cleanup repeated a line".into())}previous=line;}
@@ -93,3 +95,5 @@ pub fn cleanup_groups(input:&str)->R<Vec<&str>>{
  Ok(groups)
 }
 #[cfg(test)]mod group_tests{use super::*;#[test]fn nonoverlapping_groups(){let sentence="This is a complete sentence with words. ";let s=sentence.repeat(170);let groups=cleanup_groups(&s).unwrap();assert!(groups.len()>1);assert_eq!(groups.join(" "),s.trim());assert!(cleanup_groups(&"x".repeat(2300)).is_err());}}
+
+#[cfg(test)]mod integrity_tests{use super::*;#[test]fn rejects_changed_code_paths_and_negation(){assert!(inspect("Do not run `rm -i` in /tmp/test","Run `rm -i` in /tmp/test").is_err());assert!(inspect("Use `foo()`","Use `bar()`").is_err());assert!(inspect("Open /tmp/a","Open /tmp/b").is_err());assert_eq!(inspect("Don't deploy","Do not deploy.").unwrap(),"Do not deploy.");}}

@@ -2,7 +2,21 @@ use std::{path::Path,num::NonZeroU32,time::{Duration,Instant},sync::atomic::{Ato
 use sherpa_onnx::{OnlineRecognizer,OnlineRecognizerConfig,VadModelConfig,VoiceActivityDetector};
 use llama_cpp_2::{llama_backend::LlamaBackend,model::{LlamaModel,params::LlamaModelParams},context::params::LlamaContextParams,llama_batch::LlamaBatch,sampling::LlamaSampler};
 use crate::{storage::{R,err},audio_spool};
-pub struct Engine{asr:OnlineRecognizer,vad:VoiceActivityDetector,model:LlamaModel,backend:LlamaBackend}
+pub struct Engine{asr:OnlineRecognizer,vad:VoiceActivityDetector,cleaner:CleanerWorker}
+struct Cleaner{model:LlamaModel,backend:LlamaBackend}
+struct CleanupJob{input:String,reply:std::sync::mpsc::SyncSender<R<String>>}
+struct CleanerWorker{tx:std::sync::mpsc::SyncSender<CleanupJob>}
+impl CleanerWorker{
+ fn load(root:&Path)->R<Self>{
+  let root=root.to_path_buf();let(tx,rx)=std::sync::mpsc::sync_channel::<CleanupJob>(1);let(ready,loaded)=std::sync::mpsc::sync_channel(1);
+  thread::Builder::new().name("superflow-s1-mini".into()).spawn(move||{
+   let cleaner=match Cleaner::load(&root){Ok(c)=>{if ready.send(Ok(())).is_err(){return}c},Err(e)=>{let _=ready.send(Err(e));return}};
+   while let Ok(job)=rx.recv(){match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||cleaner.cleanup(&job.input))){Ok(result)=>{let _=job.reply.send(result);},Err(_)=>{let _=job.reply.send(Err("S1 worker stopped after a panic; restart required".into()));break}}}
+  }).map_err(err)?;
+  loaded.recv_timeout(Duration::from_secs(120)).map_err(|_|"S1 worker initialization timed out".to_string())??;Ok(Self{tx})
+ }
+ fn cleanup(&self,input:&str)->R<String>{let(reply,rx)=std::sync::mpsc::sync_channel(1);self.tx.try_send(CleanupJob{input:input.to_owned(),reply}).map_err(|_|"S1 worker unavailable or occupied; original retained".to_string())?;rx.recv_timeout(Duration::from_secs(185)).map_err(|_|"S1 worker did not finish; original retained".to_string())?}
+}
 impl Engine{
  pub fn load(root:&Path)->R<Self>{
   let p=|name:&str|Some(root.join(name).to_string_lossy().into_owned());
@@ -13,9 +27,8 @@ impl Engine{
   let asr=OnlineRecognizer::create(&cfg).ok_or("Nemotron initialization failed")?;
   let mut v=VadModelConfig::default();v.sample_rate=16000;v.num_threads=1;v.provider=Some("cpu".into());v.silero_vad.model=p("silero.onnx");v.silero_vad.threshold=0.30;v.silero_vad.min_silence_duration=0.8;v.silero_vad.min_speech_duration=0.1;v.silero_vad.window_size=512;v.silero_vad.max_speech_duration=30.;
   let vad=VoiceActivityDetector::create(&v,40.).ok_or("Silero initialization failed")?;
-  let backend=LlamaBackend::init().map_err(err)?;
-  let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default()).map_err(err)?;
-  Ok(Self{asr,vad,model,backend})
+  let cleaner=CleanerWorker::load(root)?;
+  Ok(Self{asr,vad,cleaner})
  }
  pub fn recognize(&self,dir:&Path,done:&AtomicBool,mut event:impl FnMut(String,bool))->R<(String,u64)>{
   self.vad.reset();let stream=self.asr.create_stream();stream.set_option("language","auto");
@@ -40,7 +53,11 @@ impl Engine{
   if text.is_empty(){return Err("No words recognized; audio retained".into())}
   Ok((text,consumed))
  }
- pub fn cleanup(&self,input:&str)->R<String>{
+ pub fn cleanup(&self,input:&str)->R<String>{self.cleaner.cleanup(input)}
+}
+impl Cleaner{
+ fn load(root:&Path)->R<Self>{let backend=LlamaBackend::init().map_err(err)?;let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default()).map_err(err)?;Ok(Self{model,backend})}
+ fn cleanup(&self,input:&str)->R<String>{
   let deadline=Instant::now()+Duration::from_secs(180);
   let parts=crate::normalization::cleanup_groups(input)?;
   let mut cleaned=Vec::with_capacity(parts.len());
@@ -56,7 +73,8 @@ impl Engine{
   let mut batch=LlamaBatch::new(4096,1);
   for (i,t) in tokens.iter().enumerate(){batch.add(*t,i as i32,&[0],i+1==tokens.len()).map_err(err)?}
   ctx.decode(&mut batch).map_err(err)?;let mut sampler=LlamaSampler::greedy();let mut bytes=Vec::new();let start=Instant::now();
-  let limit=(4096-tokens.len()).min(1024);
+  const MAX_OUTPUT_TOKENS:usize=800;
+  let limit=(4096-tokens.len()).min(MAX_OUTPUT_TOKENS);
   for i in 0..limit{
    if start.elapsed()>Duration::from_secs(90)||Instant::now()>=deadline{return Err("S1 cleanup deadline exceeded".into())}
    let t=sampler.sample(&ctx,batch.n_tokens()-1);sampler.accept(t);

@@ -10,7 +10,7 @@ pub fn capture(dir:&Path,stop:Arc<AtomicBool>,started:impl FnOnce(),mut level:im
  let cfg=device.default_input_config().map_err(err)?;
  let rate=cfg.sample_rate().0;
  if !(16000..=192000).contains(&rate){return Err("Unsupported microphone sample rate".into())}
- let channels=cfg.channels() as usize;
+ let channels=cfg.channels() as usize;if channels==0||channels>64{return Err("Unsupported microphone channel count".into())}
  let ring=Arc::new(ArrayQueue::new(rate as usize*RING_SECONDS));
  let overrun=Arc::new(AtomicBool::new(false));
  let source_error=Arc::new(AtomicBool::new(false));

@@ -1,0 +1,20 @@
+# Superflow 3 acceptance: product and runtime
+
+## Structure
+Primary: local dictation and reliable delivery into the intended app. Secondary: history, recovery, dictionary, sound and engine settings. Meetings must be separate explicit capture sessions, never background listening. Keep the durable capture and storage foundation. No fictional activity, no decorative copy, no raw-text insertion when S1 fails.
+
+## Plan 1: product
+- Black canvas #000, cards 950 #0A0A0A, controls 925 #101010, hover 910 #141414, outside controls 940 #0D0D0D. Blue 600 primary with inset glow and blue 500 hover. This intentionally overrides generic descending nesting. Use one type/spacing/radius scale.
+- Exact Superflow 2 display face TRJNDaVinci-Italic-Trial and Instrument Sans; local reference until redistribution rights established. Custom integral pixel icons and original Pixelated cursor pack. Preserve keyboard focus and native text cursor.
+- General, Engine, Dictionary settings; actual bundled sound previews, one cue at a time, muted during capture. Measured blue center-out waveform with no idle animation. Native Lumen glass notch, nonactivating, compact with expanded terminal states. CSS approximation on sidebar, not a claim of Apple compositor equivalence.
+- Acceptance: inspect retina and ordinary screens; keyboard, narrow window, reduced transparency/motion, notch geometry across Spaces/external monitor, preview audio, all error states.
+
+## Plan 2: runtime
+- Durable microphone capture, single journal and database owner; Silero metadata only, Nemotron 3.5 streaming 80ms INT8. Separate persistent S1 Mini worker with bounded queue, one resident model, 800 generated tokens per group, explicit timeout/error; no model substitution, no raw insertion on failure. Retain original audio and text for explicit recovery.
+- Basic normalization, S1, protected quantities/code/path/negation inspection, final formatting. Lexical checks are not full semantic guarantees. Protect secure input and target focus. Never paste into password fields. No duplicate paste or automatic uncertain retry.
+- Next gate: actual replay corpus and M1 measurements; profile context creation and native decode; reuse only verified stable prefixes, avoid duplicate model memory. Process-level worker supervision remains unimplemented (threads are not process isolation).
+- Meetings: port explicit microphone/system capture, timestamped segments and document projection from Superflow 2 only with consent, separate channels, durable stop/recovery/export, attribution confidence and real recording tests. Do not fabricate meeting UI or transcripts.
+- Targets, not measurements: capture p95 <=50ms, first partial <=400ms, short stop-to-insertion <=1s, M1 peak <=2GB; 60 FPS during capture and 120 where supported. Test long sessions, whisper/noise, SIGKILL, corrupt models, disk-full, disconnect, permission revocation and focus changes. Record latency distribution, WER and peak RSS. Build and browser CI do not satisfy physical release acceptance.
+
+## Known limits
+Trial font binary not bundled; installed local face resolution unverified. Native glass is notch-only. Meeting capture, process-level supervision, full legacy parity and hardware performance are not complete. No release-quality claim.
