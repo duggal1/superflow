@@ -55,11 +55,15 @@ private var hotkeyMonitor: Any?
 private var localMonitor: Any?
 private var focusAtStart: AXUIElement?
 private var focusPID: pid_t = 0
+private var verification: (pid: pid_t, element: AXUIElement, expected: String)?
 private var pendingRestore: (() -> Void)?
 private var restoreGeneration: UInt64 = 0
 private var notch: NSPanel?
 private var notchView: PixelNotchView?
 private var keyHeld = false
+private var captureScreen: NSScreen?
+private var notchGeneration: UInt64 = 0
+private var previousNotchPhase: Int32 = 0
 
 private func focused(_ pid: pid_t) -> AXUIElement? {
     var value: CFTypeRef?
@@ -112,11 +116,24 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
           target != ProcessInfo.processInfo.processIdentifier,
           AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
           NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return 2 }
-    let current = focused(target)
-    if let initial = focusAtStart {
-        guard let current, CFEqual(initial, current) else { return 2 }
+    verification = nil
+    guard let initial = focusAtStart, let current = focused(target), CFEqual(initial,current) else { return 2 }
+    if textAttribute(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return 2 }
+    // Only exact selected-range replacement proves delivery; unsupported AX fields remain uncertain.
+    var expected: String?
+    if let old = textAttribute(current,kAXValueAttribute), old.utf16.count <= 262144 {
+        var rawRange: CFTypeRef?
+        if AXUIElementCopyAttributeValue(current,kAXSelectedTextRangeAttribute as CFString,&rawRange) == .success,
+           let rawRange, CFGetTypeID(rawRange) == AXValueGetTypeID() {
+            var range = CFRange()
+            let value = rawRange as! AXValue
+            if AXValueGetValue(value,.cfRange,&range), range.location >= 0, range.length >= 0,
+               range.location <= old.utf16.count, range.length <= old.utf16.count - range.location {
+                let result=(old as NSString).replacingCharacters(in:NSRange(location:range.location,length:range.length),with:text)
+                if result != old { expected=result }
+            }
+        }
     }
-    if let current, textAttribute(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return 2 }
     let flags = CGEventSource.flagsState(.combinedSessionState)
     guard flags.intersection([.maskCommand,.maskAlternate,.maskControl,.maskShift,.maskSecondaryFn]).isEmpty else { return 2 }
     pendingRestore?()
@@ -136,10 +153,11 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
         }
         saved.append(values)
     }
+    let key = pasteKeyCode()
     guard baseline == board.changeCount,
           let source = CGEventSource(stateID: .combinedSessionState),
-          let down = CGEvent(keyboardEventSource: source, virtualKey: pasteKeyCode(), keyDown: true),
-          let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return 2 }
+          let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return 2 }
     // Resolve the current command layer, including Dvorak-QWERTY command layouts.
     down.flags = .maskCommand; up.flags = .maskCommand
     func restore(_ count: Int) {
@@ -155,7 +173,8 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     board.clearContents()
     guard board.setString(text, forType: .string) else { restore(board.changeCount); return 3 }
     let ownChange = board.changeCount
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, !IsSecureEventInputEnabled() else { restore(ownChange); return 2 }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, !IsSecureEventInputEnabled(), let lastFocus=focused(target), CFEqual(current,lastFocus), textAttribute(lastFocus,kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { restore(ownChange); return 2 }
+    if let expected {verification=(target,current,expected)}
     down.postToPid(target); up.postToPid(target)
     restoreGeneration &+= 1
     let generation = restoreGeneration
@@ -169,29 +188,42 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     return 1
 }
 
+@_cdecl("superflow_verify_insert")
+public func verifyInsert() -> Int32 {
+    defer {verification=nil}
+    guard let record=verification, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == record.pid,
+          let current=focused(record.pid), CFEqual(current,record.element),
+          textAttribute(current,kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+          textAttribute(current,kAXValueAttribute) == record.expected else {return 0}
+    return 1
+}
+
 private final class PixelNotchView: NSView {
     var amplitude: CGFloat = 0
     var phase = 0
+    var hardwareInset: CGFloat = 0
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.black.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
+        let centerY = hardwareInset + (bounds.height - hardwareInset)/2
         let count = 13
         let width: CGFloat = 3
         let pitch: CGFloat = 5
-        let start = bounds.midX - CGFloat(count - 1) * pitch / 2
+        let start = bounds.maxX - 16 - CGFloat(count - 1) * pitch - width
         NSColor(calibratedRed: 0.33, green: 0.60, blue: 1, alpha: 1).setFill()
         for i in 0..<count {
             let envelope = 0.3 + 0.7 * sin(CGFloat(i) / CGFloat(count - 1) * .pi)
             let h = max(1, min(5, Int(amplitude * 28 * envelope)))
             for j in 0..<h {
-                let y = bounds.midY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
+                let y = centerY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
                 NSBezierPath(rect: NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width)).fill()
             }
         }
         let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        (text as NSString).draw(at: NSPoint(x: 12,y: bounds.midY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        (text as NSString).draw(at: NSPoint(x: 12,y: centerY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
     }
 }
 private final class QuietPanel: NSPanel {
@@ -201,12 +233,17 @@ private final class QuietPanel: NSPanel {
 }
 @_cdecl("superflow_notch")
 public func updateNotch(_ phase: Int32, _ level: Float) {
-    if phase == 0 { notch?.orderOut(nil); return }
-    guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else { return }
+    if phase == 0 { notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
+    if phase >= 3 && phase == previousNotchPhase && notch?.isVisible == false {return}
+    if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
+    guard let screen = captureScreen else {return}
+    let changed=phase != previousNotchPhase
+    previousNotchPhase=phase
+    if changed {notchGeneration &+= 1}
     let hasNotch = screen.safeAreaInsets.top > 0
     let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
     let width = max(240, min(400, gap + 120))
-    let height = max(34, screen.safeAreaInsets.top + 24)
+    let height = max(36, screen.safeAreaInsets.top + 34)
     let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
     if notch == nil {
         let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -217,9 +254,16 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
         let view=PixelNotchView(frame:NSRect(origin:.zero,size:frame.size));view.autoresizingMask=[.width,.height]
         panel.contentView=view;notch=panel;notchView=view
     }
-    notch?.setFrame(frame,display:false);notchView?.phase=Int(phase)
+    if notch?.frame != frame {notch?.setFrame(frame,display:false)};notchView?.phase=Int(phase)
+    notchView?.hardwareInset=screen.safeAreaInsets.top
     notchView?.amplitude=CGFloat(max(0,min(1,level)));notchView?.needsDisplay=true
-    notch?.orderFrontRegardless()
+    if notch?.isVisible != true {notch?.orderFrontRegardless()}
+    if changed && phase >= 3 {
+        let generation=notchGeneration
+        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 4.0 : 1.6)) {
+            guard generation == notchGeneration else {return};notch?.orderOut(nil);captureScreen=nil
+        }
+    }
 }
 @_cdecl("superflow_install_hotkey")
 public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) -> Void) -> Int32 {

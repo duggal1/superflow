@@ -8,7 +8,7 @@ const VAD_SHA:&str="a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5
 const REQUIRED:[&str;4]=["encoder.int8.onnx","decoder.int8.onnx","joiner.int8.onnx","tokens.txt"];
 const TOTAL:u64=475274007+484219808+1807522;
 fn digest(p:&Path)->R<String>{let mut f=File::open(p).map_err(err)?;let mut h=Sha256::new();let mut b=[0u8;65536];loop{let n=f.read(&mut b).map_err(err)?;if n==0{break}h.update(&b[..n]);}Ok(format!("{:x}",h.finalize()))}
-fn fetch(client:&reqwest::blocking::Client,path:&Path,url:&str,size:u64,sha:&str,mut progress:impl FnMut(u64))->R<()>{
+fn fetch_once(client:&reqwest::blocking::Client,path:&Path,url:&str,size:u64,sha:&str,mut progress:impl FnMut(u64))->R<()>{
  if path.metadata().is_ok_and(|m|m.len()==size)&&digest(path).is_ok_and(|h|h==sha){progress(size);return Ok(())}
  let tmp=path.with_extension("part");
  let mut response=client.get(url).send().and_then(|r|r.error_for_status()).map_err(err)?;
@@ -16,6 +16,14 @@ fn fetch(client:&reqwest::blocking::Client,path:&Path,url:&str,size:u64,sha:&str
  loop{let n=response.read(&mut b).map_err(err)?;if n==0{break}written+=n as u64;if written>size{return Err("Model transfer exceeds pinned length".into())}file.write_all(&b[..n]).map_err(err)?;h.update(&b[..n]);progress(written);}
  if written!=size||format!("{:x}",h.finalize())!=sha{return Err("Model transfer failed integrity verification".into())}
  file.sync_all().map_err(err)?;drop(file);fs::rename(tmp,path).map_err(err)?;Ok(())
+}
+fn fetch(client:&reqwest::blocking::Client,path:&Path,url:&str,size:u64,sha:&str,mut progress:impl FnMut(u64))->R<()>{
+ const ATTEMPTS:usize=3;
+ let mut last=String::new();
+ for attempt in 0..ATTEMPTS {
+  match fetch_once(client,path,url,size,sha,&mut progress){Ok(())=>return Ok(()),Err(e)=>{last=e;if last.contains("integrity verification")||last.contains("pinned length"){break}if attempt+1<ATTEMPTS{std::thread::sleep(Duration::from_millis(500*(1u64<<attempt)));}}}
+ }
+ Err(last)
 }
 pub fn installed(root:&Path)->bool {
  let marker=root.join("asr-manifest.json");
@@ -44,5 +52,5 @@ pub fn install(root:&Path,mut report:impl FnMut(u64,u64,&str))->R<()>{
  fetch(&client,&root.join("s1.gguf"),"https://huggingface.co/superwhisper/s1-mini-GGUF/resolve/cc7cf0d8443f3bdbb21d547f83a6a43e0c1b30b9/s1-mini-q4_k_m.gguf",484219808,S1_SHA,|n|report(475274007+n,TOTAL,"S1 Mini"))?;
  fetch(&client,&root.join("silero.onnx"),"https://huggingface.co/csukuangfj/vad/resolve/af4fcfc9b8305246b1fe2ebcaf248975673166f1/silero_vad.onnx",1807522,VAD_SHA,|n|report(475274007+484219808+n,TOTAL,"Silero VAD"))?;
  if !installed(root){return Err("Installed models failed verification".into())}
- fs::remove_file(archive).map_err(err)?;Ok(())
+ if let Err(e)=fs::remove_file(archive){eprintln!("Model archive cleanup: {e}")}Ok(())
 }

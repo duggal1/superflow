@@ -19,7 +19,7 @@ impl Engine{
  }
  pub fn recognize(&self,dir:&Path,done:&AtomicBool,mut event:impl FnMut(String,bool))->R<(String,u64)>{
   self.vad.reset();let stream=self.asr.create_stream();stream.set_option("language","auto");
-  let mut consumed=0u64;let mut file=None;let mut previous=String::new();let began=Instant::now();
+  let mut consumed=0u64;let mut file=None;let mut previous=String::new();let mut last_speech=false;let began=Instant::now();
   loop{
    let available=match audio_spool::checkpoint(dir){Ok(n)=>n,Err(e)=>{if done.load(Ordering::Acquire){return Err(e)}if began.elapsed()>Duration::from_secs(10)&&file.is_none(){return Err("No durable microphone audio".into())}thread::sleep(Duration::from_millis(30));continue}};
    if file.is_none(){file=Some(File::open(dir.join("audio.asr.f32le")).map_err(err)?)}
@@ -30,7 +30,7 @@ impl Engine{
     self.vad.accept_waveform(&samples);while !self.vad.is_empty(){self.vad.pop()}
     stream.accept_waveform(16000,&samples);while self.asr.is_ready(&stream){self.asr.decode(&stream)}
     consumed+=n as u64;
-    if let Some(r)=self.asr.get_result(&stream){if r.text!=previous{previous=r.text.clone();event(previous.clone(),self.vad.detected())}}
+    if let Some(r)=self.asr.get_result(&stream){let speech=self.vad.detected();if r.text!=previous||speech!=last_speech{previous=r.text.clone();last_speech=speech;event(previous.clone(),speech)}}
    }
    if done.load(Ordering::Acquire)&&consumed==audio_spool::checkpoint(dir)?{break}
    thread::sleep(Duration::from_millis(25));

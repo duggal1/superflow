@@ -27,12 +27,13 @@ impl Runtime{
   let worker=this.clone();thread::Builder::new().name("superflow-inference".into()).spawn(move||worker.work(rx)).map_err(err)?;
   this.prepare(false)?;Ok(this)
  }
+ pub fn shortcut_verified(&self){if let Err(e)=self.app.emit("shortcut-verified",true){eprintln!("Shortcut verification event: {e}")}}
  pub fn report_error(&self,message:String){self.update(|i|i.snapshot.error=message)}
  pub fn snapshot(&self)->R<Snapshot>{Ok(self.inner.lock().map_err(err)?.snapshot.clone())}
  fn publish(&self,i:&mut Inner){
   i.snapshot.seq=i.snapshot.seq.saturating_add(1);
   let v=i.snapshot.clone();
-  let phase=match v.phase.as_str(){"starting"|"recording"=>1,"processing"|"normalizing"|"inserting"=>2,_=>0};
+  let phase=match v.phase.as_str(){"starting"|"recording"=>1,"processing"|"normalizing"|"inserting"=>2,"complete"=>if ["blocked","failed_before_delivery","posted_unverified"].contains(&v.insertion.as_str()){4}else{3},"failed"=>4,_=>0};
   crate::native::notch(&self.app,v.seq,phase,v.level);
   if let Err(e)=self.app.emit("runtime",v){eprintln!("Runtime event delivery: {e}")}
  }
@@ -51,7 +52,7 @@ impl Runtime{
  pub fn start(self:&Arc<Self>,purpose:Purpose)->R<()> {
   let mut i=self.inner.lock().map_err(err)?;
   if i.active.is_some(){return Err("A dictation is already active".into())}
-  if !["ready","preparing"].contains(&i.snapshot.engine.as_str()){return Err("Install the local models first".into())}
+  if i.snapshot.engine!="ready"{return Err(if i.snapshot.engine=="preparing"{"Local models are preparing; wait until ready"}else{"Install the local models first"}.into())}
   if crate::state(0)!="granted"{return Err("Grant microphone access first".into())}
   if matches!(purpose,Purpose::External(_))&&(crate::state(1)!="granted"||crate::state(2)!="granted"){return Err("Grant accessibility and input monitoring first".into())}
   let id=uuid::Uuid::new_v4().to_string();let dir=self.root.join("sessions").join(&id);std::fs::create_dir_all(&dir).map_err(err)?;
@@ -110,7 +111,7 @@ impl Runtime{
      let recognition=match raw_from_history{Some(value)=>Ok(value),None=>e.recognize(&dir,&done,|partial,speech|self.update_session(&id,|i|{i.snapshot.partial=partial;i.snapshot.speech=speech}))};
      if recognition.is_err(){self.stop_capture(&id)}
      let capture_status=if let Some(receiver)=capture_result.take(){receiver.recv().map_err(err)?}else{Ok(0)};
-     let (raw,samples)=recognition?;
+     let (raw,samples)=match recognition {Ok(value)=>value,Err(e)=>{capture_status?;return Err(e)}};
      self.store.raw(&id,&raw,samples)?;
      capture_status?;
      self.update_session(&id,|i|{i.snapshot.phase="normalizing".into();i.snapshot.partial=raw.clone()});
@@ -119,12 +120,12 @@ impl Runtime{
      self.store.final_text(&id,&final_text)?;
      self.update_session(&id,|i|{i.snapshot.phase="inserting".into();i.snapshot.final_text=final_text.clone()});
      let outcome=match purpose{
-      Purpose::Practice=>{self.store.set("practice_passed","true")?;"practice".to_owned()},
+      Purpose::Practice=>"practice".to_owned(),
       Purpose::Local=>"saved".to_owned(),
       Purpose::Recovery=>"recovered".to_owned(),
       Purpose::External(target)=>{self.store.posting(&id)?;crate::native::insert(&self.app,target,&final_text)?}
      };
-     self.store.finish(&id,&outcome)?;self.update_session(&id,|i|i.snapshot.insertion=outcome);
+     self.store.finish(&id,&outcome)?;if matches!(purpose,Purpose::Practice){self.store.set("practice_passed","true")?;}self.update_session(&id,|i|i.snapshot.insertion=outcome);
      Ok(final_text)
     })();
     if let Err(ref msg)=result{

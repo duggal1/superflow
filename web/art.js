@@ -378,14 +378,14 @@ void main(){
 }`;
 export function mountArt(canvas){
  const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});let scene=0,program,observer;
- function staticArt(){canvas.hidden=true;canvas.parentElement.style.background='#182332';canvas.parentElement.setAttribute('aria-label','Artwork unavailable');canvas.parentElement.querySelector('.art-caption span:last-child').textContent='Artwork unavailable';}
- if(!gl){staticArt();return {setScene(){}}}
+ function staticArt(){canvas.hidden=true;canvas.parentElement.style.background='#182332';canvas.parentElement.setAttribute('aria-label','Artwork unavailable');canvas.parentElement.dataset.artUnavailable='true';}
+ if(!gl){staticArt();return {setScene(){},destroy(){}}}
  function shader(type,source){const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
  try{
   program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vertex));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fragment));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);const loc=gl.getAttribLocation(program,'a');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const size=gl.getUniformLocation(program,'resolution'),style=gl.getUniformLocation(program,'scene');
   function draw(){const dpr=Math.min(devicePixelRatio||1,1.5);canvas.width=Math.max(1,Math.min(1200,Math.round(canvas.clientWidth*dpr)));canvas.height=Math.max(1,Math.min(1400,Math.round(canvas.clientHeight*dpr)));gl.viewport(0,0,canvas.width,canvas.height);gl.uniform2f(size,canvas.width,canvas.height);gl.uniform1f(style,scene);gl.drawArrays(gl.TRIANGLES,0,3)}
-  observer=new ResizeObserver(draw);observer.observe(canvas);draw();canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();observer.disconnect();staticArt()},{once:true});return {setScene(value){scene=value;draw()}};
- }catch(error){console.error('Artwork shader:',error);observer?.disconnect();staticArt();return {setScene(){}}}
+  observer=new ResizeObserver(draw);observer.observe(canvas);draw();canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();observer.disconnect();staticArt()},{once:true});return {setScene(value){scene=value;draw()},destroy(){observer.disconnect();gl.deleteProgram(program);gl.deleteBuffer(buffer)}};
+ }catch(error){console.error('Artwork shader:',error);observer?.disconnect();staticArt();return {setScene(){},destroy(){}}}
 }
