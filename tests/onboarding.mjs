@@ -7,7 +7,7 @@ const root=resolve('web');
 const server=createServer(async(req,res)=>{
  const path=resolve(root,'.'+new URL(req.url,'http://localhost').pathname.replace(/^\/$/,'/index.html'));
  if(!path.startsWith(root+sep)){res.writeHead(403).end();return}
- try{const content=await readFile(path);res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'})[extname(path)]||'application/octet-stream');res.end(content)}catch{res.writeHead(404).end()}
+ try{const content=await readFile(path);res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.wav':'audio/wav'})[extname(path)]||'application/octet-stream');res.end(content)}catch{res.writeHead(404).end()}
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser;
@@ -18,7 +18,7 @@ try{
  await page.goto('http://127.0.0.1:'+server.address().port);
  await page.getByRole('heading',{name:'Speak. It types.'}).waitFor();
  const pixels=await page.locator('#art').evaluate(canvas=>{const gl=canvas.getContext('webgl2');if(!gl||canvas.hidden)return 0;const data=new Uint8Array(4*canvas.width*canvas.height);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);const colors=new Set();for(let i=0;i<data.length;i+=128)colors.add(data[i]+','+data[i+1]+','+data[i+2]);return colors.size});
- assert.ok(pixels>20,'Real artwork shader must render varied colors');
+ assert.ok(pixels>20,'Real artwork shader must render varied colors: '+pixels+'; '+errors.join('\n'));
  await page.getByRole('button',{name:'Get started'}).click();
  await page.getByRole('heading',{name:'Make it yours.'}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Continue'}).isDisabled(),true);

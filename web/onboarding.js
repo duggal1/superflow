@@ -1,44 +1,151 @@
-import { mountArt } from './art.js';
-const invoke=window.__TAURI__?.core?.invoke;
-const content=document.querySelector('#content'), next=document.querySelector('#next'), back=document.querySelector('#back'), status=document.querySelector('#status'), progress=document.querySelector('#progress');
+import {mountArt} from './art.js';
+import {playSound,setSound,blockSound} from './sound.js';
+import {meter} from './waveform.js';
+const native=window.__TAURI__;
+const invoke=native?.core?.invoke;
+const $=id=>document.getElementById(id);
+const shell=document.querySelector('.shell'),content=$('content'),next=$('next'),back=$('back'),status=$('status'),progress=$('progress'),workspace=$('workspace');
 const permissions=[['microphone','Microphone','Capture your voice'],['accessibility','Accessibility','Insert your words'],['inputMonitoring','Input monitoring','Listen for your shortcut']];
-let step=0,busy=false,states={},generation=0,watchTimer;
-const art=mountArt(document.querySelector('#art'));
+const titles=['Speak.\nIt types.','Make it yours.','Your local engine.','One shortcut.','Try your voice.','Make words flow.'];
+let soundEnabled=true;
+let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[];
+const art=mountArt($('art'));
+const active=()=>['starting','recording'].includes(runtime.phase);
+const processing=()=>['processing','normalizing','inserting'].includes(runtime.phase);
+const ready=()=>permissions.every(([key])=>states[key]==='granted');
+const formatError=e=>e?.message||String(e);
+function el(tag,text='',cls=''){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
+function btn(text,action,cls='secondary'){const n=el('button',text,cls);n.type='button';n.addEventListener('click',action);return n}
 function say(message=''){status.textContent=message}
-function stopWatch(){if(watchTimer!==undefined){clearTimeout(watchTimer);watchTimer=undefined}}
-function watchPermission(key){stopWatch();const until=Date.now()+120000;const tick=async()=>{watchTimer=undefined;if(step!==1||Date.now()>until||document.hidden)return;await refresh();if(step===1&&states[key]!=='granted'&&Date.now()<until)watchTimer=setTimeout(tick,750)};watchTimer=setTimeout(tick,750)}
-function ready(){return permissions.every(([key])=>states[key]==='granted')}
-function element(tag,text,cls){const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el}
-function render(animate=false){
- document.querySelector('#step').textContent=(step+1)+' / 6';
- progress.replaceChildren(...Array.from({length:6},(_,i)=>element('span','',i<step?'complete':i===step?'current':'')));
- back.hidden=step===0;back.disabled=busy;next.disabled=busy||(step===1&&!ready())||step===2;
- next.textContent=step===0?'Get started':step===1?'Continue':'Engine not available';
- content.replaceChildren();
- const heading=element('h1',step===0?'Speak. It types.':step===1?'Make it yours.':'Your local engine.');heading.id='heading';heading.tabIndex=-1;content.append(heading);
- if(step===0)content.append(element('p','Your voice, precisely in words.','intro'));
- if(step===1){
-  const rows=element('div','','rows');
-  for(const [key,label,detail] of permissions){
-   const row=element('div','','permission'),copy=element('div',label);copy.append(element('small',detail));row.append(copy);
-   if(states[key]==='granted')row.append(element('span','Granted','granted'));else{
-    const button=element('button',states[key]==='denied'?'Settings':states[key]==='unknown'?'Check':'Grant','secondary');
-    button.disabled=busy||!invoke;button.addEventListener('click',()=>request(key));row.append(button);
-   }rows.append(row);
-  }content.append(rows);
- }if(step===2)content.append(element('p','Model installation and practice require the dictation runtime. Setup is not complete.','intro'));
- if(animate){content.classList.remove('enter');requestAnimationFrame(()=>content.classList.add('enter'));heading.focus({preventScroll:true});art.setScene(step)}
+function toast(message){clearTimeout(toastTimer);$('toast').textContent=message;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,4000)}
+function resetMeter(){activeMeter?.destroy();activeMeter=null}
+function appendMeter(parent){resetMeter();activeMeter=meter();parent.append(activeMeter.canvas);activeMeter.set(runtime.level)}
+async function call(name,args={}){if(!invoke)throw Error('Open the macOS application to use the local engine.');return invoke(name,args)}
+function permissionRows(){
+ const rows=el('div','','rows');
+ for(const [key,label,detail] of permissions){
+  const row=el('div','','permission'),copy=el('div',label);copy.append(el('small',detail));row.append(copy);
+  if(states[key]==='granted')row.append(el('span','Granted','granted'));
+  else{const n=btn(states[key]==='denied'?'Settings':'Grant',()=>request(key));n.disabled=busy||!invoke;row.append(n)}
+  rows.append(row)
+ }return rows
+}
+function renderSetup(animate=false){
+ resetMeter();
+ $('step').textContent=(step+1)+' / 6';progress.replaceChildren(...Array.from({length:6},(_,i)=>el('span','',i<step?'complete':i===step?'current':'')));
+ back.hidden=step===0;back.disabled=busy||active()||processing();content.replaceChildren();
+ const h=el('h1',titles[step]);h.id='heading';h.tabIndex=-1;content.append(h);
+ next.disabled=busy;
+ if(step===0){content.append(el('p','Your voice, precisely in words.','intro'));next.textContent='Get started'}
+ if(step===1){content.append(permissionRows());next.textContent='Continue';next.disabled=busy||!ready()}
+ if(step===2){
+  content.append(el('p','Recognition, cleanup and activity detection. All on this Mac.','intro'));
+  const box=el('div','','rows');
+  for(const label of ['Nemotron 3.5 · INT8','S1 Mini · Q4','Silero · neural VAD']){const row=el('div',label,'permission');row.append(el('span',runtime.engine==='ready'?'Ready':'Local','detail'));box.append(row)}content.append(box);
+  const track=el('div','','transfer'),fill=el('span');fill.id='transfer-fill';track.append(fill);content.append(track,el('div','','detail'));content.lastChild.id='transfer-label';
+  next.textContent=runtime.engine==='ready'?'Continue':runtime.engine==='preparing'?'Preparing…':runtime.engine==='failed'?'Try again':'Download models';
+  next.disabled=busy||runtime.engine==='preparing'||!invoke;updateTransfer()
+ }
+ if(step===3){content.append(el('p','Hold to speak. Release to insert.','intro'),el('div','⌃  ⌥  Space','key'));next.textContent='Continue'}
+ if(step===4){
+  content.append(el('p','Speak a sentence to test the local engine.','intro'));appendMeter(content);
+  const output=el('div',runtime.final_text||runtime.partial||'Your words will appear here.','practice-output');output.id='practice-output';output.setAttribute('aria-live','polite');content.append(output);
+  next.textContent=active()?'Stop recording':processing()?'Cleaning…':practicePassed?'Continue':'Start recording';
+  next.disabled=busy||processing()||!invoke||runtime.engine!=='ready'
+ }
+ if(step===5){content.append(el('p','Hold the shortcut in any app.','intro'),el('div','⌃  ⌥  Space','key'));next.textContent='Open Superflow';next.disabled=busy||!practicePassed||runtime.engine!=='ready'}
+ if(animate){content.classList.remove('enter');requestAnimationFrame(()=>content.classList.add('enter'));h.focus({preventScroll:true});art.setScene(step%3)}
+}
+function updateTransfer(){
+ const fill=$('transfer-fill'),label=$('transfer-label');if(!fill||!label)return;
+ const ratio=runtime.total?Math.min(1,runtime.bytes/runtime.total):0;fill.style.transform='scaleX('+(runtime.engine==='ready'?1:ratio)+')';
+ label.textContent=runtime.engine==='ready'?'Models verified and loaded':runtime.engine==='preparing'?(runtime.total?runtime.model+' · '+Math.floor(runtime.bytes/1e6)+' / '+Math.ceil(runtime.total/1e6)+' MB':'Checking local models…'):runtime.error||'~961 MB download; local storage required';
 }
 async function refresh(){
  if(!invoke){say('Native permissions require the macOS app.');return}
- const token=++generation;try{const result=await invoke('permission_status');if(token!==generation)return;const changed=permissions.some(([key])=>states[key]!==result[key]);states=result;if(changed)render();if(ready()&&!busy)say('')}catch(error){if(token===generation)say('Could not check permissions. '+(error?.message||String(error)))}
+ const token=++generation;try{const result=await call('permission_status');if(token!==generation)return;const changed=permissions.some(([key])=>states[key]!==result[key]);states=result;if(changed){if(view==='setup'&&step===1)renderSetup();else if(view==='workspace'&&page==='Settings')renderPage()}if(ready()&&!busy)say('')}catch(e){if(token===generation)say(formatError(e))}
 }
+function stopWatch(){clearTimeout(watchTimer)}
+function watchPermission(key){stopWatch();const until=Date.now()+120000;const tick=async()=>{if(Date.now()>until||document.hidden)return;await refresh();if(states[key]!=='granted'&&Date.now()<until)watchTimer=setTimeout(tick,750)};watchTimer=setTimeout(tick,750)}
 async function request(key){
- if(busy||!invoke)return;busy=true;render();say('Waiting for macOS…');
- let failure='';try{await invoke('request_permission',{permission:key,settings:states[key]==='denied'});}catch(error){failure='Permission request failed: '+(error?.message||String(error))}
- finally{busy=false;await refresh();render();if(failure)say(failure);else if(states[key]!=='granted'){say('Allow access in System Settings, then return.');watchPermission(key)}}
+ if(busy||!invoke)return;busy=true;if(view==='setup')renderSetup();say('Waiting for macOS…');
+ try{await call('request_permission',{permission:key,settings:states[key]==='denied'});await refresh();if(states[key]!=='granted'){say('Allow access in System Settings, then return.');watchPermission(key)}}catch(e){say(formatError(e));toast(formatError(e))}
+ finally{busy=false;if(view==='setup')renderSetup();else if(page==='Settings')renderPage()}
 }
-next.addEventListener('click',async()=>{if(busy||step>=2||(step===1&&!ready()))return;stopWatch();step++;say('');render(true);if(step===1)await refresh()});
-back.addEventListener('click',()=>{if(busy||step===0)return;stopWatch();step--;say('');render(true);if(step===1)void refresh()});
-window.addEventListener('focus',()=>{if(step===1&&!busy)void refresh()});document.addEventListener('visibilitychange',()=>{if(!document.hidden&&step===1&&!busy)void refresh()});
-render();
+async function record(){
+ try{if(active())await call('end_dictation');else if(!processing()){practicePassed=false;await call('begin_dictation',{practice:view==='setup'})}await refreshRuntime()}catch(e){say(formatError(e));toast(formatError(e))}
+}
+async function advance(){
+ if(busy)return;
+ if(step===1&&!ready())return;
+ if(step===2&&runtime.engine!=='ready'){try{await call('prepare_models');await refreshRuntime()}catch(e){say(formatError(e))}return}
+ if(step===4&&!practicePassed){await record();return}
+ if(step===5){busy=true;renderSetup();try{await call('finish_setup');openWorkspace()}catch(e){say(formatError(e))}finally{busy=false;if(view==='setup')renderSetup()}return}
+ stopWatch();step++;say('');renderSetup(true);if(step===1)await refresh()
+}
+document.addEventListener('click',event=>{const b=event.target.closest('button');if(!b||b.disabled||active()||processing()||b.id==='record-button'||(step===4&&b===next))return;void playSound(b===back?'control-back':'click-light')});
+next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
+function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':runtime.insertion==='blocked'?'Insertion blocked · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
+function applySnapshot(s){
+ if((s.seq??0)<(runtime.seq??0))return;
+ const old=runtime;runtime=s;blockSound(active()||processing());
+ if(s.phase==='complete'&&s.insertion==='practice')practicePassed=true;
+ if(old.phase!==s.phase&&s.phase==='complete'&&['practice','saved','confirmed','recovered'].includes(s.insertion))void playSound('confirm-choice');
+ if(old.phase!==s.phase&&s.phase==='failed')void playSound('control-invalid');
+ activeMeter?.set(s.level);
+ if(view==='setup'){
+  if(step===2){if(old.engine!==s.engine)renderSetup();else updateTransfer()}
+  if(step===4){if(old.phase!==s.phase)renderSetup();const out=$('practice-output');if(out)out.textContent=s.final_text||s.partial||'Your words will appear here.';say(statusText())}
+ }else{
+  const live=$('live-status'),transcript=$('live-text');if(live)live.textContent=statusText();if(transcript)transcript.textContent=s.final_text||s.partial||'Your next dictation starts here.';
+  const rec=$('record-button');if(rec){rec.textContent=active()?'Stop recording':processing()?'Processing…':'Record here';rec.disabled=processing()||s.engine!=='ready'}
+  if(old.phase!==s.phase&&['complete','failed'].includes(s.phase)){if(page==='Dashboard'||page==='History')void loadHistory();if(page==='Dashboard')void loadStats()}
+ }
+}
+async function refreshRuntime(){try{applySnapshot(await call('snapshot'))}catch(e){say(formatError(e))}}
+function openWorkspace(){view='workspace';shell.hidden=true;workspace.hidden=false;renderWorkspace()}
+const icons={Dashboard:'M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z',History:'M4 3h16v3H4zm0 6h16v3H4zm0 6h16v3H4z',Settings:'M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3zM6 3h3v6H6zm9 6h3v6h-3zM7 15h3v6H7z'};
+function navIcon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','16');svg.setAttribute('height','16');svg.setAttribute('aria-hidden','true');const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('fill','currentColor');p.setAttribute('d',icons[name]);svg.append(p);return svg}
+function renderWorkspace(){
+ workspace.replaceChildren();const sidebar=el('aside','','sidebar'),word=el('div','Superflow','wordmark');sidebar.append(word);const nav=el('nav','','nav');nav.setAttribute('aria-label','Workspace');
+ for(const name of Object.keys(icons)){const n=btn(name,()=>{if(page===name)return;page=name;historyOffset=0;historyQuery='';renderWorkspace()},'');n.prepend(navIcon(name));if(page===name)n.setAttribute('aria-current','page');nav.append(n)}
+ sidebar.append(nav,el('div','⌃ ⌥ Space · Dictate anywhere','detail'));const main=el('section','','page');main.id='page';workspace.append(sidebar,main);renderPage()
+}
+function renderPage(){
+ resetMeter();const main=$('page');if(!main)return;main.replaceChildren();const head=el('header','','page-head');head.append(el('h1',page));main.append(head);
+ if(page==='Dashboard'){
+  const hero=el('div','','hero'),metric=el('div','','metric'),figure=el('div','—','figure');figure.id='figure';metric.append(figure,el('span','Dictations saved','detail'));hero.append(metric);appendMeter(hero);const live=el('p',statusText(),'status-line');live.id='live-status';const txt=el('p',runtime.final_text||runtime.partial||'Your next dictation starts here.','practice-output');txt.id='live-text';const rec=btn(active()?'Stop recording':processing()?'Processing…':'Record here',record,'primary');rec.id='record-button';rec.disabled=processing()||runtime.engine!=='ready';hero.append(live,txt,rec);main.append(hero);
+  const title=el('div','','section-head');title.append(el('h2','Recent dictations'),btn('View history',()=>{page='History';renderWorkspace()}));main.append(title);const list=el('div','Loading…','row-list');list.id='history-list';main.append(list);void loadStats();void loadHistory()
+ }
+ if(page==='History'){
+  const search=el('input');search.placeholder='Search dictations';search.value=historyQuery;search.setAttribute('aria-label','Search dictations');let timer;search.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{historyQuery=search.value;historyOffset=0;void loadHistory()},180)});main.append(search);
+  const list=el('div','Loading…','row-list');list.id='history-list';main.append(list);const more=btn('More',()=>{historyOffset+=40;void loadHistory()});more.id='history-more';more.hidden=true;main.append(more);void loadHistory()
+ }
+ if(page==='Settings'){
+  const soundRow=el('div','','permission');soundRow.append(el('span','Interface sounds'));const sound=btn(soundEnabled?'On':'Off',async()=>{try{const value=!soundEnabled;await call('set_sound',{enabled:value});soundEnabled=value;setSound(value);sound.textContent=value?'On':'Off';sound.setAttribute('aria-pressed',String(value));if(value)void playSound('click-light')}catch(e){toast(formatError(e))}});sound.setAttribute('aria-pressed',String(soundEnabled));soundRow.append(sound);main.append(el('h2','Permissions'),permissionRows(),el('h2','Sound'),soundRow,el('h2','Local engine'));
+  const engine=el('div','','permission');engine.append(el('span',runtime.engine==='ready'?'Models ready':runtime.engine),btn('Prepare',async()=>{try{await call('prepare_models');toast('Preparing local engine')}catch(e){toast(formatError(e))}}));main.append(engine,el('h2','Dictation shortcut'),el('div','⌃  ⌥  Space','key'),el('h2','Dictionary'));
+  const form=el('form','','field-row'),spoken=el('input'),canonical=el('input');spoken.placeholder='Spoken phrase';canonical.placeholder='Preferred spelling';spoken.required=canonical.required=true;spoken.maxLength=canonical.maxLength=128;spoken.setAttribute('aria-label','Spoken phrase');canonical.setAttribute('aria-label','Preferred spelling');const add=el('button','Add','primary');add.type='submit';form.append(spoken,canonical,add);form.addEventListener('submit',async e=>{e.preventDefault();add.disabled=true;try{await call('add_word',{spoken:spoken.value,canonical:canonical.value});form.reset();await loadDictionary();toast('Term saved')}catch(e){toast(formatError(e))}finally{add.disabled=false}});main.append(form);const list=el('div','','row-list');list.id='dictionary';main.append(list);void loadDictionary();void refresh()
+ }
+}
+async function loadStats(){try{const [count]=await call('stats');if($('figure'))$('figure').textContent=String(count)}catch(e){toast(formatError(e))}}
+async function copy(text){try{await call('copy_text',{text});toast('Copied')}catch(e){toast(formatError(e))}}
+function historyItem(item){
+ const row=el('article','','history-item');const head=el('div','','section-head');head.append(el('span',new Date(item.started_at).toLocaleString(),'detail'),el('span',item.insertion_status==='posted_unverified'?'Delivery unverified':item.status,'detail'));row.append(head,el('p',item.final_text||item.raw_text||'No transcript yet.'));
+ if(item.error)row.append(el('p',item.error,'status-line'));const actions=el('div','','history-actions');
+ if(item.final_text||item.raw_text)actions.append(btn('Copy',()=>copy(item.final_text||item.raw_text)));
+ if(item.final_text&&item.raw_text&&item.final_text!==item.raw_text){const raw=el('p',item.raw_text);raw.hidden=true;const toggle=btn('Original',()=>{raw.hidden=!raw.hidden;toggle.textContent=raw.hidden?'Original':'Hide original'});actions.append(toggle);row.append(raw)}
+ actions.append(btn('Play audio',async()=>{try{await call('play_audio',{id:item.id});toast('Playing recorded audio')}catch(e){toast(formatError(e))}}));
+ if(['failed','interrupted'].includes(item.status)&&!item.final_text){actions.append(btn('Recover',async()=>{try{await call('recover_session',{id:item.id});toast('Recovering saved audio')}catch(e){toast(formatError(e))}}))}
+ row.append(actions);return row
+}
+async function loadHistory(){const token=++historyGeneration;try{const offset=page==='History'?historyOffset:0,query=page==='History'?historyQuery:'';const rows=await call('history',{offset,query});if(token!==historyGeneration||!$('history-list'))return;historyRows=offset?historyRows.concat(rows):rows;const visible=page==='Dashboard'?rows.slice(0,3):historyRows;const list=$('history-list');list.replaceChildren(...(visible.length?visible.map(historyItem):[el('div','No dictations yet.','empty')]));if($('history-more'))$('history-more').hidden=rows.length<40}catch(e){if($('history-list'))$('history-list').replaceChildren(el('div',formatError(e),'empty'))}}
+async function loadDictionary(){try{const rows=await call('dictionary');if(!$('dictionary'))return;$('dictionary').replaceChildren(...(rows.length?rows.map(([a,b])=>{const row=el('div',a,'permission');row.append(el('span',b,'detail'),btn('Remove',async()=>{try{await call('remove_word',{spoken:a});await loadDictionary()}catch(e){toast(formatError(e))}}));return row}):[el('div','No custom terms.','empty')]))}catch(e){toast(formatError(e))}}
+window.addEventListener('focus',()=>{if(view==='setup'&&step===1||view==='workspace'&&page==='Settings')void refresh()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(view==='setup'&&step===1||view==='workspace'&&page==='Settings'))void refresh()});
+renderSetup();
+if(invoke){
+ native.event.listen('runtime',event=>applySnapshot(event.payload)).then(()=>refreshRuntime()).catch(e=>say(formatError(e)));
+ call('setup_complete').then(done=>{if(done)openWorkspace()}).catch(e=>say(formatError(e)))
+}
+
+if(invoke)call('sound_enabled').then(value=>{soundEnabled=value;setSound(value)}).catch(e=>console.warn(formatError(e)));

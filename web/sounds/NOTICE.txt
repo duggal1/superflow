@@ -1,0 +1,1 @@
+Original source: Sound-Library, public/sounds/collection/manifest.json. click-light, confirm-choice, control-invalid, control-back: Kenney, UI Audio and Interface Sounds, CC0 1.0. https://creativecommons.org/publicdomain/zero/1.0/ . No imported mouse or third-party restricted audio packs are included.
