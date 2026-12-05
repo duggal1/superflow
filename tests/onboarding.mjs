@@ -121,7 +121,11 @@ try{
  assert.equal(await integrated.evaluate(()=>localStorage.getItem('superflow.hoverCue')),'mech');
  assert.equal(await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).getAttribute('aria-expanded'),'false');
  const volumeSlider=integrated.getByRole('slider',{name:'Interface volume'});await volumeSlider.focus();await volumeSlider.press('Home');await volumeSlider.press('ArrowRight');assert.equal(await volumeSlider.inputValue(),'1');await volumeSlider.press('End');assert.equal(await volumeSlider.inputValue(),'100');
- await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).press('ArrowDown');await integrated.getByRole('option',{name:'Mechanical'}).press('Escape');assert.equal(await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).getAttribute('aria-expanded'),'false');
+ const track=await volumeSlider.boundingBox();await integrated.mouse.click(track.x+track.width*.62,track.y+track.height/2);assert.ok(Math.abs(Number(await volumeSlider.inputValue())-62)<=5,'pointer must update volume');
+ await volumeSlider.press('ArrowLeft');await volumeSlider.evaluate(e=>e.blur());
+ await integrated.locator('.sound-settings').screenshot({path:'sound-controls.png'});
+ assert.equal(await integrated.locator('.sound-settings .permission').count(),0,'sound section has no nested card rows');
+ await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).press('ArrowDown');await integrated.screenshot({path:'sound-picker.png'});await integrated.getByRole('option',{name:'Mechanical'}).press('Escape');assert.equal(await integrated.getByRole('button',{name:'Hover sound: Mechanical'}).getAttribute('aria-expanded'),'false');
  await integrated.getByRole('button',{name:'Preview click sound'}).click();
  await integrated.evaluate(()=>window.__test.update({phase:'recording',level:.1}));
  await integrated.evaluate(()=>window.__test.update({phase:'complete',milestone:1000,insertion:'saved',level:0}));
@@ -133,6 +137,7 @@ try{
  assert.equal(await integrated.locator('.permission small').count(),0);
  assert.equal(await integrated.locator('html').evaluate(e=>getComputedStyle(e).colorScheme),'dark');
  await integrated.setViewportSize({width:600,height:720});
+ await integrated.locator('.sound-settings').screenshot({path:'sound-controls-narrow.png'});
  assert.ok(await integrated.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Narrow layout must not overflow horizontally');
  assert.deepEqual(uiErrors,[]);
  console.log('Frontend IPC contract: full onboarding, practice, dashboard, empty history and dictionary CRUD passed (native not simulated as proof)');

@@ -21,3 +21,5 @@ Replace the upward-pointing milestone symbol with a broad rounded pixel document
 
 ## Custom controls
 See [MACOS-UI-VS-CUSTOM-UI.md](MACOS-UI-VS-CUSTOM-UI.md). Visible product controls use custom materials and Standard cursor assets; preserve native range semantics, text editing and permission boundaries. Pixel scrubber and custom hover picker are used in General settings, with one persisted interface volume.
+
+The rejected chunky blue slider is superseded: one Sound surface with aligned rows, 20px inset track, 4px fixed-pitch blue pixels and 10×14px pale stepped marker; 44px hit target. Dropdown uses neutral text and a single tiny selected pixel mark, no saturated selected row or stacked option cards. No separate slider card.
