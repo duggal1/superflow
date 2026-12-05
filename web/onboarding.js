@@ -1,5 +1,5 @@
 import {mountArt} from './art.js';
-import {playSound,setSound} from './sound.js';
+import {playSound,setSound,blockSound} from './sound.js';
 import {meter} from './waveform.js';
 const native=window.__TAURI__;
 const invoke=native?.core?.invoke;
@@ -88,7 +88,7 @@ next.addEventListener('click',advance);back.addEventListener('click',()=>{if(bus
 function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':runtime.insertion==='blocked'?'Insertion blocked · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
 function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
- const old=runtime;runtime=s;
+ const old=runtime;runtime=s;blockSound(active()||processing());
  if(s.phase==='complete'&&s.insertion==='practice')practicePassed=true;
  if(old.phase!==s.phase&&s.phase==='complete'&&['practice','saved','confirmed','recovered'].includes(s.insertion))void playSound('confirm-choice');
  if(old.phase!==s.phase&&s.phase==='failed')void playSound('control-invalid');
