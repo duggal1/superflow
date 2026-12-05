@@ -20,7 +20,7 @@ try{
  const pixels=await page.locator('#art').evaluate(canvas=>{const gl=canvas.getContext('webgl2');if(!gl||canvas.hidden)return 0;const data=new Uint8Array(4*canvas.width*canvas.height);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);const colors=new Set();for(let i=0;i<data.length;i+=128)colors.add(data[i]+','+data[i+1]+','+data[i+2]);return colors.size});
  assert.ok(pixels>20,'Real artwork shader must render varied colors: '+pixels+'; '+errors.join('\n'));
  await page.getByRole('button',{name:'Get started'}).click();
- await page.getByRole('heading',{name:'Make it yours.'}).waitFor();
+ await page.getByRole('heading',{name:'Permissions'}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Continue'}).isDisabled(),true);
  assert.match(await page.locator('#status').innerText(),/Native permissions require/);
  await page.getByRole('button',{name:'Back'}).click();
@@ -89,9 +89,15 @@ try{
  await integrated.getByRole('textbox',{name:'Spoken phrase'}).fill('super flow');
  await integrated.getByRole('textbox',{name:'Preferred spelling'}).fill('Superflow');
  await integrated.getByRole('button',{name:'Add',exact:true}).click();
- await integrated.getByText('super flow',{exact:true}).waitFor();
+ await integrated.locator('#dictionary').getByText('super flow',{exact:true}).waitFor();
  await integrated.getByRole('button',{name:'Remove',exact:true}).click();
  await integrated.getByText('No custom terms.').waitFor();
+ await integrated.screenshot({path:'settings.png'});
+ assert.equal(await integrated.locator('.settings-group').count(),5);
+ assert.equal(await integrated.locator('.permission small').count(),0);
+ assert.equal(await integrated.locator('html').evaluate(e=>getComputedStyle(e).colorScheme),'dark');
+ await integrated.setViewportSize({width:600,height:720});
+ assert.ok(await integrated.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Narrow layout must not overflow horizontally');
  assert.deepEqual(uiErrors,[]);
  console.log('Frontend IPC contract: full onboarding, practice, dashboard, empty history and dictionary CRUD passed (native not simulated as proof)');
  console.log('Browser smoke: shader, dark onboarding, blocked native permissions, back navigation passed');

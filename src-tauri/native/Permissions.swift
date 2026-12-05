@@ -184,7 +184,7 @@ private final class PixelNotchView: NSView {
         let count = 13
         let width: CGFloat = 3
         let pitch: CGFloat = 5
-        let start = bounds.midX - CGFloat(count - 1) * pitch / 2
+        let start = bounds.maxX - 16 - CGFloat(count - 1) * pitch - width
         NSColor(calibratedRed: 0.33, green: 0.60, blue: 1, alpha: 1).setFill()
         for i in 0..<count {
             let envelope = 0.3 + 0.7 * sin(CGFloat(i) / CGFloat(count - 1) * .pi)
@@ -194,8 +194,8 @@ private final class PixelNotchView: NSView {
                 NSBezierPath(rect: NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width)).fill()
             }
         }
-        let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Check history"
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
         (text as NSString).draw(at: NSPoint(x: 12,y: centerY-7),withAttributes:[.font:font,.foregroundColor:NSColor.white])
     }
 }
@@ -227,10 +227,10 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
         let view=PixelNotchView(frame:NSRect(origin:.zero,size:frame.size));view.autoresizingMask=[.width,.height]
         panel.contentView=view;notch=panel;notchView=view
     }
-    notch?.setFrame(frame,display:false);notchView?.phase=Int(phase)
+    if notch?.frame != frame {notch?.setFrame(frame,display:false)};notchView?.phase=Int(phase)
     notchView?.hardwareInset=screen.safeAreaInsets.top
     notchView?.amplitude=CGFloat(max(0,min(1,level)));notchView?.needsDisplay=true
-    notch?.orderFrontRegardless()
+    if notch?.isVisible != true {notch?.orderFrontRegardless()}
     if changed && phase >= 3 {
         let generation=notchGeneration
         DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 ? 4.0 : 1.6)) {
