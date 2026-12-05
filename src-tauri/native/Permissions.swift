@@ -80,6 +80,31 @@ public func currentTarget() -> Int32 {
     focusAtStart = focused(focusPID)
     return focusPID
 }
+    private func pasteKeyCode() -> CGKeyCode {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+            return CGKeyCode(kVK_ANSI_V)
+        }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+        let commandState = UInt32((cmdKey >> 8) & 0xFF)
+        let keyboardType = UInt32(LMGetKbdType())
+
+        return data.withUnsafeBytes { buffer -> CGKeyCode in
+            guard let base = buffer.baseAddress else { return CGKeyCode(kVK_ANSI_V) }
+            let layout = base.assumingMemoryBound(to: UCKeyboardLayout.self)
+            for code in 0..<128 {
+                var deadKeyState: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var length = 0
+                let status = UCKeyTranslate(
+                    layout, UInt16(code), UInt16(kUCKeyActionDisplay), commandState, keyboardType,
+                    OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                    &deadKeyState, chars.count, &length, &chars)
+                if status == noErr, length == 1, chars[0] == 0x76 || chars[0] == 0x56 { return CGKeyCode(code) }
+            }
+            return CGKeyCode(kVK_ANSI_V)
+        }
+    }
 @_cdecl("superflow_insert")
 public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 {
     guard let utf8, let text = String(validatingUTF8: utf8), !text.isEmpty,
@@ -113,9 +138,9 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     }
     guard baseline == board.changeCount,
           let source = CGEventSource(stateID: .combinedSessionState),
-          let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: pasteKeyCode(), keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return 2 }
-    // Layout-dependent command-V needs real keyboard-layout validation before release.
+    // Resolve the current command layer, including Dvorak-QWERTY command layouts.
     down.flags = .maskCommand; up.flags = .maskCommand
     func restore(_ count: Int) {
         guard board.changeCount == count else { return }

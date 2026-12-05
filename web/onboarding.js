@@ -1,4 +1,5 @@
 import {mountArt} from './art.js';
+import {playSound,setSound} from './sound.js';
 import {meter} from './waveform.js';
 const native=window.__TAURI__;
 const invoke=native?.core?.invoke;
@@ -6,6 +7,7 @@ const $=id=>document.getElementById(id);
 const shell=document.querySelector('.shell'),content=$('content'),next=$('next'),back=$('back'),status=$('status'),progress=$('progress'),workspace=$('workspace');
 const permissions=[['microphone','Microphone','Capture your voice'],['accessibility','Accessibility','Insert your words'],['inputMonitoring','Input monitoring','Listen for your shortcut']];
 const titles=['Speak.\nIt types.','Make it yours.','Your local engine.','One shortcut.','Try your voice.','Make words flow.'];
+let soundEnabled=true;
 let step=0,busy=false,states={},generation=0,view='setup',page='Dashboard',runtime={phase:'idle',engine:'missing',error:'',level:0},practicePassed=false,activeMeter=null,watchTimer,toastTimer,historyGeneration=0,historyOffset=0,historyQuery='',historyRows=[];
 const art=mountArt($('art'));
 const active=()=>['starting','recording'].includes(runtime.phase);
@@ -81,12 +83,15 @@ async function advance(){
  if(step===5){busy=true;renderSetup();try{await call('finish_setup');openWorkspace()}catch(e){say(formatError(e))}finally{busy=false;if(view==='setup')renderSetup()}return}
  stopWatch();step++;say('');renderSetup(true);if(step===1)await refresh()
 }
+document.addEventListener('click',event=>{const b=event.target.closest('button');if(!b||b.disabled||active()||processing()||b.id==='record-button'||(step===4&&b===next))return;void playSound(b===back?'control-back':'click-light')});
 next.addEventListener('click',advance);back.addEventListener('click',()=>{if(busy||step===0||active()||processing())return;stopWatch();step--;say('');renderSetup(true);if(step===1)void refresh()});
 function statusText(){if(runtime.error)return runtime.error;if(active())return 'Listening';if(processing())return runtime.phase==='normalizing'?'Cleaning transcript':'Processing';if(runtime.phase==='complete')return runtime.insertion==='posted_unverified'?'Paste posted · delivery unverified':runtime.insertion==='blocked'?'Insertion blocked · text saved':runtime.insertion==='practice'?'Transcript saved':'Dictation saved';return runtime.engine==='ready'?'Ready to dictate':runtime.engine==='preparing'?'Preparing local engine':'Models not ready'}
 function applySnapshot(s){
  if((s.seq??0)<(runtime.seq??0))return;
  const old=runtime;runtime=s;
  if(s.phase==='complete'&&s.insertion==='practice')practicePassed=true;
+ if(old.phase!==s.phase&&s.phase==='complete'&&['practice','saved','confirmed','recovered'].includes(s.insertion))void playSound('confirm-choice');
+ if(old.phase!==s.phase&&s.phase==='failed')void playSound('control-invalid');
  activeMeter?.set(s.level);
  if(view==='setup'){
   if(step===2){if(old.engine!==s.engine)renderSetup();else updateTransfer()}
@@ -117,7 +122,7 @@ function renderPage(){
   const list=el('div','Loading…','row-list');list.id='history-list';main.append(list);const more=btn('More',()=>{historyOffset+=40;void loadHistory()});more.id='history-more';more.hidden=true;main.append(more);void loadHistory()
  }
  if(page==='Settings'){
-  main.append(el('h2','Permissions'),permissionRows(),el('h2','Local engine'));
+  const soundRow=el('div','','permission');soundRow.append(el('span','Interface sounds'));const sound=btn(soundEnabled?'On':'Off',async()=>{try{const value=!soundEnabled;await call('set_sound',{enabled:value});soundEnabled=value;setSound(value);sound.textContent=value?'On':'Off';sound.setAttribute('aria-pressed',String(value));if(value)void playSound('click-light')}catch(e){toast(formatError(e))}});sound.setAttribute('aria-pressed',String(soundEnabled));soundRow.append(sound);main.append(el('h2','Permissions'),permissionRows(),el('h2','Sound'),soundRow,el('h2','Local engine'));
   const engine=el('div','','permission');engine.append(el('span',runtime.engine==='ready'?'Models ready':runtime.engine),btn('Prepare',async()=>{try{await call('prepare_models');toast('Preparing local engine')}catch(e){toast(formatError(e))}}));main.append(engine,el('h2','Dictation shortcut'),el('div','⌃  ⌥  Space','key'),el('h2','Dictionary'));
   const form=el('form','','field-row'),spoken=el('input'),canonical=el('input');spoken.placeholder='Spoken phrase';canonical.placeholder='Preferred spelling';spoken.required=canonical.required=true;spoken.maxLength=canonical.maxLength=128;spoken.setAttribute('aria-label','Spoken phrase');canonical.setAttribute('aria-label','Preferred spelling');const add=el('button','Add','primary');add.type='submit';form.append(spoken,canonical,add);form.addEventListener('submit',async e=>{e.preventDefault();add.disabled=true;try{await call('add_word',{spoken:spoken.value,canonical:canonical.value});form.reset();await loadDictionary();toast('Term saved')}catch(e){toast(formatError(e))}finally{add.disabled=false}});main.append(form);const list=el('div','','row-list');list.id='dictionary';main.append(list);void loadDictionary();void refresh()
  }
@@ -142,3 +147,5 @@ if(invoke){
  native.event.listen('runtime',event=>applySnapshot(event.payload)).then(()=>refreshRuntime()).catch(e=>say(formatError(e)));
  call('setup_complete').then(done=>{if(done)openWorkspace()}).catch(e=>say(formatError(e)))
 }
+
+if(invoke)call('sound_enabled').then(value=>{soundEnabled=value;setSound(value)}).catch(e=>console.warn(formatError(e)));

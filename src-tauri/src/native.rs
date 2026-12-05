@@ -9,7 +9,7 @@ unsafe extern "C"{
  fn superflow_notch(phase:i32,level:f32);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
-extern "C" fn hotkey(down:i32,target:i32){if let Some(r)=RUNTIME.get(){let r=r.clone();if down==1{if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){if let Err(e)=r.start(crate::session::Purpose::External(target)){r.report_error(e)}}}else if let Err(e)=r.stop(){if r.snapshot().is_ok_and(|s|s.phase=="recording"){r.report_error(e)}}}}
+extern "C" fn hotkey(down:i32,target:i32){use std::sync::atomic::{AtomicBool,Ordering};static OWNS:AtomicBool=AtomicBool::new(false);if let Some(r)=RUNTIME.get(){let r=r.clone();if down==1{if target!=0&&r.store.setting("onboarding").is_ok_and(|v|v.as_deref()==Some("true")){match r.start(crate::session::Purpose::External(target)){Ok(())=>OWNS.store(true,Ordering::Release),Err(e)=>r.report_error(e)}}}else if OWNS.swap(false,Ordering::AcqRel){let _=r.stop();}}}
 pub fn register(app:&AppHandle,runtime:Arc<crate::session::Runtime>)->R<()> {
  RUNTIME.set(runtime).map_err(|_|"Runtime already registered".to_string())?;
  if crate::state(2)=="granted" {let app=app.clone();std::thread::spawn(move||{if let Err(e)=refresh_hotkey(&app){if let Some(r)=RUNTIME.get(){r.report_error(e)}}});}
