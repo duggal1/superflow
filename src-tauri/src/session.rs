@@ -60,11 +60,11 @@ impl Runtime{
   let stop=Arc::new(AtomicBool::new(false));let done=Arc::new(AtomicBool::new(false));let (result_tx,result_rx)=mpsc::sync_channel(1);let (published,reader)=crate::audio_publication::channel();
   i.active=Some(Active{stop:stop.clone()});i.snapshot.id=Some(id.clone());i.snapshot.phase="starting".into();
   i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.error.clear();i.snapshot.insertion.clear();i.snapshot.level=0.;i.snapshot.speech=false;
-  let worker=self.clone();let d=dir.clone();let finish=done.clone();let capture_id=id.clone();let start_id=id.clone();
+  let capture_started=Instant::now();let worker=self.clone();let d=dir.clone();let finish=done.clone();let capture_id=id.clone();let start_id=id.clone();
   let capture_thread=thread::Builder::new().name("superflow-capture".into()).spawn(move||{
    let mut last=Instant::now()-Duration::from_millis(33);
    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||capture::capture(&d,stop,
-    ||worker.update_session(&start_id,|i|{if i.snapshot.phase=="starting"{i.snapshot.phase="recording".into()}}),
+    ||{eprintln!("{}",serde_json::json!({"event":"capture_first_sample","session_id":start_id,"elapsed_ms":capture_started.elapsed().as_secs_f64()*1000.}));worker.update_session(&start_id,|i|{if i.snapshot.phase=="starting"{i.snapshot.phase="recording".into()}})},
     |level,_|{if last.elapsed()>=Duration::from_millis(30){last=Instant::now();worker.update_session(&capture_id,|i|{if i.snapshot.phase=="recording"{i.snapshot.level=level}})}},&published,matches!(purpose,Purpose::External(_))))).unwrap_or_else(|_|Err("Capture worker stopped unexpectedly; journal retained".into()));
    let _=result_tx.send(result);finish.store(true,Ordering::Release);published.notify();
   });
@@ -108,7 +108,8 @@ impl Runtime{
      let raw_from_history=if matches!(purpose,Purpose::Recovery){
       let row=self.store.get_entry(&id)?;if row.raw_text.is_empty(){crate::audio_spool::reconstruct(&dir)?;None}else{Some((row.raw_text,row.samples.max(0)as u64))}
      }else{None};
-     let recognition=match raw_from_history{Some(value)=>Ok(value),None=>e.recognize(&dir,&done,publication.as_ref(),|partial,speech|self.update_session(&id,|i|{i.snapshot.partial=partial;i.snapshot.speech=speech}))};
+     let recognize_started=Instant::now();let mut first_partial=true;
+     let recognition=match raw_from_history{Some(value)=>Ok(value),None=>e.recognize(&dir,&done,publication.as_ref(),|partial,speech|{if first_partial&&!partial.trim().is_empty(){first_partial=false;eprintln!("{}",serde_json::json!({"event":"asr_first_partial","session_id":id,"elapsed_ms":recognize_started.elapsed().as_secs_f64()*1000.}));}self.update_session(&id,|i|{i.snapshot.partial=partial;i.snapshot.speech=speech})})};
      if recognition.is_err(){self.stop_capture(&id)}
      let capture_status=if let Some(receiver)=capture_result.take(){receiver.recv().map_err(err)?}else{Ok(0)};
      let (raw,samples)=match recognition {Ok(value)=>value,Err(e)=>{capture_status?;return Err(e)}};
@@ -116,9 +117,9 @@ impl Runtime{
      capture_status?;
      self.update_session(&id,|i|{i.snapshot.phase="normalizing".into();i.snapshot.partial=raw.clone()});
      // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
-     let clean=e.cleanup(&raw)?;
+     let cleanup_start=Instant::now();let clean=if raw.trim().is_empty(){String::new()}else{e.cleanup(&raw)?};eprintln!("{}",serde_json::json!({"event":"s1_cleanup","session_id":id,"elapsed_ms":cleanup_start.elapsed().as_secs_f64()*1000.}));
      if clean.trim().is_empty(){
-      if !normalization::filler_only(&raw){return Err("S1-mini returned empty text for substantive speech; original retained".into())}
+      if !raw.trim().is_empty()&&!normalization::filler_only(&raw){return Err("S1-mini returned empty text for substantive speech; original retained".into())}
       self.store.finish_empty(&id)?;self.update_session(&id,|i|i.snapshot.insertion="no_speech".into());return Ok(String::new())
      }
      let final_text=normalization::format(&normalization::basic(&clean,&self.store.dictionary()?)?);

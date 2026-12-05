@@ -58,7 +58,6 @@ impl Engine{
   }
   stream.input_finished();while self.asr.is_ready(&stream){self.asr.decode(&stream)}
   let text=self.asr.get_result(&stream).ok_or("Nemotron returned no result")?.text.trim().to_owned();
-  if text.is_empty(){return Err("No words recognized; audio retained".into())}
   Ok((text,consumed))
  }
  pub fn cleanup(&self,input:&str)->R<String>{self.cleaner.cleanup(input)}

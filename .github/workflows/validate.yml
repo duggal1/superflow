@@ -28,6 +28,7 @@ jobs:
             onboarding.png
             dashboard.png
             settings.png
+            permissions.png
   core:
     runs-on: ubuntu-24.04
     steps:
@@ -36,9 +37,11 @@ jobs:
       - run: cargo test --manifest-path tests/core/Cargo.toml
   native:
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --bin superflow
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --test model_acceptance production_models_execute -- --nocapture
