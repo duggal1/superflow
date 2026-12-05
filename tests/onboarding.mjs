@@ -108,8 +108,13 @@ try{
  await integrated.screenshot({path:'settings.png'});
  assert.equal(await integrated.locator('.settings-group').count(),1);
  await integrated.getByRole('button',{name:'General',exact:true}).click();
- assert.equal(await integrated.getByRole('button',{name:/Preview .* sound/}).count(),4);
+ assert.equal(await integrated.getByRole('button',{name:/Preview .* sound/}).count(),5);
+ await integrated.getByRole('button',{name:'Mechanical',exact:true}).click();
+ assert.equal(await integrated.getByRole('button',{name:'Mechanical',exact:true}).getAttribute('aria-pressed'),'true');
  await integrated.getByRole('button',{name:'Preview click sound'}).click();
+ await integrated.evaluate(()=>window.__test.update({phase:'recording',level:.1}));
+ await integrated.evaluate(()=>window.__test.update({phase:'complete',milestone:1000,insertion:'saved',level:0}));
+ await integrated.getByText('You reached 1,000 words',{exact:true}).waitFor();
  assert.equal(await integrated.locator('.settings-group').count(),3);
  assert.equal(await integrated.locator('.nav svg[shape-rendering=crispEdges]').count(),3);
  assert.equal(await integrated.locator('.permission small').count(),0);

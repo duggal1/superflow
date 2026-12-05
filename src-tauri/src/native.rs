@@ -11,6 +11,7 @@ unsafe extern "C"{
  fn superflow_insert(target:i32,text:*const std::ffi::c_char)->i32;
  fn superflow_verify_insert()->i32;
  fn superflow_notch(phase:i32,level:f32);
+ fn superflow_feedback(data:*const u8,len:usize);
  fn superflow_install_hotkey(callback:extern "C" fn(i32,i32))->i32;
 }
 extern "C" fn hotkey(down:i32,target:i32){
@@ -56,7 +57,17 @@ pub fn insert(app:&AppHandle,target:i32,text:&str)->R<String>{
  #[cfg(not(target_os="macos"))]{let _=(app,target,text);Ok("blocked".into())}
 }
 pub fn notch(app:&AppHandle,seq:u64,phase:i32,level:f32){
- #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||{static LAST:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);if seq>LAST.load(std::sync::atomic::Ordering::Relaxed){LAST.store(seq,std::sync::atomic::Ordering::Relaxed);unsafe{superflow_notch(phase,level)}}});}
+ #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||{static LAST:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+ static PHASE:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(0);
+ if seq>LAST.load(Ordering::Relaxed){LAST.store(seq,Ordering::Relaxed);let previous=PHASE.swap(phase,Ordering::Relaxed);unsafe{superflow_notch(phase,level)}
+ if phase!=previous{
+  if phase==1||phase==5{unsafe{superflow_feedback(std::ptr::null(),0)}}
+  else if [4,7].contains(&phase)&&RUNTIME.get().is_some_and(|r|r.store.setting("sound").is_ok_and(|v|v.as_deref()!=Some("false"))){
+   let bytes:&[u8]=if phase==4{include_bytes!("../../web/sounds/control-invalid.wav")}else{include_bytes!("../../web/sounds/confirm-choice.wav")};
+   unsafe{superflow_feedback(bytes.as_ptr(),bytes.len())}
+  }
+ }
+ }});}
  #[cfg(not(target_os="macos"))] let _=(app,seq,phase,level);
 }
 

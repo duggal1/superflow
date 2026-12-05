@@ -36,7 +36,25 @@ impl Store {
   let n=self.conn()?.execute("UPDATE sessions SET status='complete',insertion_status='no_speech',ended_at=?2 WHERE id=?1 AND status='processing' AND insertion_status='none' AND final_text=''",params![id,now()]).map_err(err)?;
   if n!=1{return Err("Empty dictation was already finalized".into())}Ok(())
  }
- pub fn finish(&self,id:&str,outcome:&str)->R<()> {self.conn()?.execute("UPDATE sessions SET status='complete', insertion_status=?2,ended_at=?3 WHERE id=?1",params![id,outcome,now()]).map_err(err)?;Ok(())}
+ pub fn finish(&self,id:&str,outcome:&str)->R<Option<u64>> {
+  use rusqlite::OptionalExtension;
+  let mut conn=self.conn()?;let tx=conn.transaction().map_err(err)?;
+  let text:String=tx.query_row("SELECT final_text FROM sessions WHERE id=?1 AND status='inserting'",[id],|r|r.get(0)).map_err(err)?;
+  let previous:Option<String>=tx.query_row("SELECT value FROM settings WHERE key='word_total_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+  // Initialize once from existing completed local dictations. Imported historical
+  // sessions do not trigger retroactive achievements.
+  let before=match previous{Some(v)=>v.parse::<u64>().map_err(err)?,None=>{
+   let mut stmt=tx.prepare("SELECT final_text FROM sessions WHERE status='complete' AND insertion_status NOT IN ('practice','no_speech','legacy_import')").map_err(err)?;
+   let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
+   let mut total=0u64;for row in rows{total=total.saturating_add(word_count(&row.map_err(err)?))}total
+  }};
+  let after=if outcome=="practice"{before}else{before.saturating_add(word_count(&text))};
+  let milestone=[1000u64,5000,10000,15000].into_iter().rev().find(|n|before<*n&&after>=*n);
+  let changed=tx.execute("UPDATE sessions SET status='complete',insertion_status=?2,ended_at=?3 WHERE id=?1 AND status='inserting'",params![id,outcome,now()]).map_err(err)?;
+  if changed!=1{return Err("Session already finalized".into())}
+  tx.execute("INSERT INTO settings(key,value) VALUES('word_total_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[after.to_string()]).map_err(err)?;
+  tx.commit().map_err(err)?;Ok(milestone)
+ }
  pub fn fail(&self,id:&str,message:&str)->R<()> {self.conn()?.execute("UPDATE sessions SET status='failed',error=?2,ended_at=?3,insertion_status=CASE WHEN insertion_status='posting' THEN 'uncertain' ELSE insertion_status END WHERE id=?1",params![id,message,now()]).map_err(err)?;Ok(())}
  pub fn history(&self,offset:u32,query:&str)->R<Vec<Entry>> {
   let conn=self.conn()?;let mut s=conn.prepare("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE insertion_status NOT IN ('practice','no_speech') AND (instr(lower(raw_text||' '||final_text),lower(?1))>0 OR ?1='') ORDER BY started_at DESC,id DESC LIMIT 40 OFFSET ?2").map_err(err)?;
@@ -145,3 +163,6 @@ mod practice_history_tests {
 }
 
 #[cfg(test)]mod no_speech_tests{use super::*;#[test]fn empty_result_does_not_insert_or_count(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("empty").unwrap();s.raw("empty","um",1600).unwrap();s.finish_empty("empty").unwrap();assert!(s.posting("empty").is_err());assert!(s.finish_empty("empty").is_err());assert_eq!(s.stats().unwrap().0,0);assert!(s.history(0,"").unwrap().is_empty());drop(s);fs::remove_dir_all(p).unwrap();}}
+
+fn word_count(text:&str)->u64{text.split_whitespace().filter(|w|w.chars().any(char::is_alphanumeric)).count() as u64}
+#[cfg(test)]mod milestone_tests{use super::*;#[test]fn crossing_is_transactional_and_not_repeated(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();let finish=|id:&str,text:&str,outcome:&str|{s.begin(id).unwrap();s.raw(id,text,16000).unwrap();s.final_text(id,text).unwrap();s.finish(id,outcome).unwrap()};assert_eq!(finish("a",&"word ".repeat(999),"saved"),None);assert_eq!(finish("practice","a b c","practice"),None);assert_eq!(finish("b","one two","saved"),Some(1000));assert!(s.finish("b","saved").is_err());assert_eq!(finish("c",&"word ".repeat(4000),"saved"),Some(5000));drop(s);let s=Store::open(&p).unwrap();assert_eq!(s.setting("word_total_v1").unwrap().as_deref(),Some("5001"));drop(s);fs::remove_dir_all(p).unwrap();}}
