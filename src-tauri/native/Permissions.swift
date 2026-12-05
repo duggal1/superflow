@@ -186,7 +186,7 @@ private final class PixelNotchView: NSView {
             let h = max(1, min(5, Int(amplitude * 28 * envelope)))
             for j in 0..<h {
                 let y = bounds.midY + (CGFloat(j) - CGFloat(h - 1)/2) * pitch
-                NSRectFill(NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width))
+                NSBezierPath(rect: NSRect(x: floor(start + CGFloat(i)*pitch), y: floor(y), width: width, height: width)).fill()
             }
         }
         let text = phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : "Review"

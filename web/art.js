@@ -227,23 +227,23 @@ vec3 lakePigment(vec2 uv,vec2 res,vec3 dark,vec3 air,vec3 paper,vec3 accent,vec3
  float cloudLit=smoothstep(.04,.52,cloudField+(scumble-.5)*.34);
  vec3 c=mix(sky,mix(cloudShadow,cloudLight,cloudLit),cloudMask);
  // Mountain silhouettes: successive ridges have less chromatic and tonal contrast at distance.
- float far=.57-.056*exp(-pow(abs(x-.43)*8.5,2.0))-.026*exp(-pow(abs(x-.13)*11.0,2.0))+.030*(refFbm(vec2(x*14,4.2))-.5);
- float mid=.615-.039*exp(-pow(abs(x-.15)*6.5,2.0))-.055*exp(-pow(abs(x-.76)*7.3,2.0))+.054*(refFbm(vec2(x*12,8.4))-.5);
- float near=.675+.040*sin(x*9.0+.2)+.055*(refFbm(vec2(x*17,13.1))-.5);
+ float far=.57-.056*exp(-pow(abs(x-.43)*8.5,2.0))-.026*exp(-pow(abs(x-.13)*11.0,2.0))+.030*(refFbm(vec2(x*14.0,4.2))-.5);
+ float mid=.615-.039*exp(-pow(abs(x-.15)*6.5,2.0))-.055*exp(-pow(abs(x-.76)*7.3,2.0))+.054*(refFbm(vec2(x*12.0,8.4))-.5);
+ float near=.675+.040*sin(x*9.0+.2)+.055*(refFbm(vec2(x*17.0,13.1))-.5);
  vec3 farCol=mix(air,dark,.37);vec3 midCol=mix(air,dark,.59);vec3 nearCol=mix(mix(dark,under,.24),air,.28);
  c=mix(c,farCol,smoothstep(-aa,aa,y-far+edge*.26));
  c=mix(c,midCol,smoothstep(-aa,aa,y-mid+edge*.42));
  c=mix(c,nearCol*(.85+.32*n),smoothstep(-aa,aa,y-near+edge*.6));
  // The lake is a shallow irregular basin, occluded by nearer rolling land.
- float lakeTop=.723+.018*sin(x*9.0+1.1)+.015*(refNoise(vec2(x*27,2.3))-.5);
- float lakeBottom=.865-.115*pow(abs(x-.48)*1.8,1.5)+.012*(refFbm(vec2(x*21,9.3))-.5);
+ float lakeTop=.723+.018*sin(x*9.0+1.1)+.015*(refNoise(vec2(x*27.0,2.3))-.5);
+ float lakeBottom=.865-.115*pow(abs(x-.48)*1.8,1.5)+.012*(refFbm(vec2(x*21.0,9.3))-.5);
  float lakeMask=smoothstep(-aa,aa,y-lakeTop)*smoothstep(-aa,aa,lakeBottom-y)*smoothstep(.12,.23,x)*(1.0-smoothstep(.73,.89,x));
  float ripple=refNoise(vec2(x*31.0,y*360.0+.6*sin(t)*motion.x*motion.w));
  float reflected=exp(-pow(abs(x-.47)*8.5,2.0))*(.3+.7*ripple);
  vec3 water=mix(mix(air,dark,.24),mix(air,paper,.65),smoothstep(.1,.9,ripple)*.55);
  water=mix(water,mix(paper,accent,.18),reflected*.42);
  c=mix(c,water,lakeMask);
- float land=.84-.22*pow(max(x,0.0),2.2)-.11*exp(-pow(x*5.1,2.0))+.025*sin(8.8*x)+.042*(refFbm(vec2(x*12,21.0))-.5);
+ float land=.84-.22*pow(max(x,0.0),2.2)-.11*exp(-pow(x*5.1,2.0))+.025*sin(8.8*x)+.042*(refFbm(vec2(x*12.0,21.0))-.5);
  float grass=smoothstep(-aa,aa,y-land+edge);
  float patches=refFbm(p*vec2(12,21)+vec2(7,3));
  vec3 grassShadow=mix(dark,under,.40);
