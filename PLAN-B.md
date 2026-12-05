@@ -1,0 +1,20 @@
+# Plan B — complete local dictation
+
+Begin after Plan A visual and native permission review. Keep the old repository and data intact. Do not implement meetings in Part 1.
+
+## Contracts
+Rust owns one session state: idle, recording, finalizing, normalizing, inserting, complete, failed/interrupted. Readiness is independent. Each event carries session ID, sequence, and monotonic sample position. Swift owns native capture, permission, hotkey and insertion boundaries; dashboard is a projection. One error shape: code, actionable message, request_id. No local HTTP server. All queues and memory bounded.
+
+## Implementation
+1. Read superflow-2 SessionEngine+AudioPath, Lifecycle, AudioCapture, AudioJournal and their tests; Pine audio.rs and audio_spool.rs. Port real capture and single continuous resampler; callback only writes preallocated PCM ring. Journal original samples before downstream transformations. No blocking callback, no discarded audio.
+2. Verify the exact Nemotron 3.5 streaming 0.6B INT8 ONNX export, tensor/cache contract, licensing, checksum, and supported sherpa-onnx Rust API. Benchmark 80/160/320ms on M1; select one profile and one provider. Keep model resident; reset session cache only. No provider fallback, overlapping re-decode or second batch pass. Warm selected GPU provider only if measured faster; CPU INT8 is reference.
+3. Silero ONNX VAD with hysteresis, conservative gain and quiet onset/offset context. Pine conditioning is not neural VAD. Manual dictation always forwards PCM regardless of VAD verdict. Test actual whispers, distant speech, keyboard, fan, clipping and device changes.
+4. Exact text pipeline: Nemotron → basic normalization (numbers, units, terminology, protected literals) → S1 Mini (one semantic pass with existing trained prompt) → Textract inspection → final formatting. Textract is deterministic unless a concrete donor implementation is identified. Preserve existing valid lists and code; no duplicate formatting or silent raw fallback. Protect negations, quantities and literals; persist raw transcript on failure and expose recovery. Long input uses bounded non-overlapping groups.
+5. Port Superflow native TextInsertionService and tests, including focus, secure input, pasteboard restoration, delivery observation. Alternative method only after verified non-delivery. No retry after uncertain delivery. Commit final text before delivery.
+6. SQLite WAL, single writer, sessions/settings/dictionary; indexed paginated history. Audio journal on disk, one durable session identity, atomic checkpoints, recovery of valid prefix. Never auto-paste recovered uncertain delivery. Import old data idempotently without touching the original DB.
+7. Jupiter compact non-activating notch (cannot steal focus); Superflow meeting pixel geometry driven by measured PCM, not its clock animation. One geometry across notch, practice, history. 60Hz/120Hz display synchronized, stop when hidden. Reuse pixel insertion animation and licensed sounds. Finish three pages Dashboard, History, Settings, dark-only, custom cursors. Preserve serif titles, plus/minus and restrained blur.
+8. Complete onboarding with real verified model installation bytes/checksums, chosen hotkey, practice dictation and insertion proof. Never mark ready based on a frontend flag.
+9. Run formatting, lint, tests, release build and native acceptance on M1 8GB. Measure process-tree memory, capture-start p95 ≤50ms, first partial ≤400ms, stop-to-ASR ≤250ms, short stop-to-insertion p95 ≤1s (targets, not results). No lost audio or duplicate paste. Fault injection, 100 consecutive dictations, 30-minute soak, disk full, torn journal, clipboard and focus changes. Compare WER and preserved technical terms on real paired samples.
+
+## Hard gate
+No meetings until real dictation passes. No automatic migration cutover or merging an unvalidated replacement. Part 2 adds independent mic/system-audio stream state, durable timestamped transcripts and post-meeting evidence-linked notes to the same runtime; no parallel meeting engine.
