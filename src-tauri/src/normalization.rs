@@ -1,4 +1,5 @@
-use regex::Regex;
+use regex::{Regex,RegexBuilder};
+use std::{collections::{HashMap,BTreeMap},sync::OnceLock};
 use crate::storage::R;
 pub fn basic(raw:&str,dictionary:&[(String,String)])->R<String>{
  let mut text=raw.trim().to_owned();
@@ -8,7 +9,21 @@ pub fn basic(raw:&str,dictionary:&[(String,String)])->R<String>{
   text=re.replace_all(&text,|_:&regex::Captures|to.to_owned()).into_owned();
  }
  for (from,to) in dictionary {let re=Regex::new(&format!(r"(?i)\b{}\b",regex::escape(from))).map_err(crate::storage::err)?;text=re.replace_all(&text,|_:&regex::Captures|to.clone()).into_owned();}
- Ok(text)
+ Ok(apply_catalog(&text)?)
+}
+fn apply_catalog(text:&str)->R<String>{
+ static LEX:OnceLock<Result<(Regex,HashMap<String,String>),String>>=OnceLock::new();
+ let (re,map)=LEX.get_or_init(||{
+ let pairs:Vec<(String,String)>=serde_json::from_str(include_str!("vocab.json")).map_err(crate::storage::err)?;
+ let map:HashMap<String,String>=pairs.into_iter().collect();
+ let mut keys=map.keys().collect::<Vec<_>>();keys.sort_by_key(|s|std::cmp::Reverse(s.len()));
+ let alternatives=keys.iter().map(|s|regex::escape(s)).collect::<Vec<_>>().join("|");
+ let re=RegexBuilder::new(&format!(r"\b(?:{})\b",alternatives)).case_insensitive(true).size_limit(32*1024*1024).build().map_err(crate::storage::err)?;
+ Ok((re,map))
+ }).as_ref().map_err(Clone::clone)?;
+ let protected=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
+ let replace=|s:&str|re.replace_all(s,|c:&regex::Captures|map.get(&c[0].to_lowercase()).cloned().unwrap_or_else(||c[0].to_owned())).into_owned();
+ let mut out=String::new();let mut last=0;for m in protected.find_iter(text){out.push_str(&replace(&text[last..m.start()]));out.push_str(m.as_str());last=m.end()}out.push_str(&replace(&text[last..]));Ok(out)
 }
 pub fn format(text:&str)->String{ text.replace("\r\n","\n").replace('\r',"\n").trim().to_owned() }
 pub fn inspect(input:&str,output:&str)->R<String>{
@@ -16,7 +31,9 @@ pub fn inspect(input:&str,output:&str)->R<String>{
  if output.is_empty(){return Err("S1 returned no text".into())}
  if output.contains("<|im_")||output.contains("<think>"){return Err("S1 returned template markers".into())}
  let literal=Regex::new(r"https?://[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
- for m in literal.find_iter(input){if !output.contains(m.as_str()){return Err(format!("Cleanup changed protected literal: {}",m.as_str()))}}
+ let list=Regex::new(r"(?m)^\s*\d{1,3}[.)]\s+").map_err(crate::storage::err)?;
+ let count=|s:&str|{let s=list.replace_all(s,"");let mut counts=BTreeMap::new();for m in literal.find_iter(&s){*counts.entry(m.as_str().to_owned()).or_insert(0usize)+=1}counts};
+ if count(input)!=count(&output){return Err("Cleanup changed or duplicated protected quantities or identifiers".into())}
  let word_count=input.split_whitespace().count();
  if word_count>12&&output.split_whitespace().count()*2<word_count{return Err("Cleanup unexpectedly truncated the dictation".into())}
  let mut previous="";for line in output.lines().map(str::trim).filter(|l|!l.is_empty()){if line==previous&&line.len()>16{return Err("Cleanup repeated a line".into())}previous=line;}
