@@ -4,6 +4,7 @@ use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},path::Path,time::{Duration,I
 use crate::{audio::Pipeline,audio_spool::Spool,storage::{R,err}};
 const RING_SECONDS:usize=8;
 const BLOCK:usize=1024;
+const MAX_RECORDING:Duration=Duration::from_secs(30*60);
 pub fn capture(dir:&Path,stop:Arc<AtomicBool>,started:impl FnOnce(),mut level:impl FnMut(f32,u64))->R<u64>{
  let device=cpal::default_host().default_input_device().ok_or("No microphone connected")?;
  let cfg=device.default_input_config().map_err(err)?;
@@ -27,9 +28,10 @@ pub fn capture(dir:&Path,stop:Arc<AtomicBool>,started:impl FnOnce(),mut level:im
  let mut spool=Spool::create(dir)?;let mut pipeline=Pipeline::new(rate as f64);
  let mut block=Vec::with_capacity(BLOCK);let mut conditioned=Vec::with_capacity(BLOCK);let mut position=0u64;
  stream.play().map_err(err)?;started();
- let mut stream=Some(stream);let mut last=Instant::now();
+ let mut stream=Some(stream);let mut last=Instant::now();let began=last;let mut expired=false;
  loop{
-  if stop.load(Ordering::Acquire)||overrun.load(Ordering::Acquire)||source_error.load(Ordering::Acquire){drop(stream.take())}
+  if began.elapsed()>=MAX_RECORDING{expired=true;}
+  if expired||stop.load(Ordering::Acquire)||overrun.load(Ordering::Acquire)||source_error.load(Ordering::Acquire){drop(stream.take())}
   block.clear();while block.len()<BLOCK{match ring.pop(){Some(x)=>block.push(x),None=>break}}
   if !block.is_empty(){spool.append_source(&block,rate as f64,position as f64/rate as f64)?;position+=block.len() as u64;conditioned.clear();let reading=pipeline.process(&mut block,rate as f64,&mut conditioned);spool.append_conditioned(&conditioned)?;level(reading.rms,spool.samples);}
   if last.elapsed()>=Duration::from_millis(150){spool.sync(dir)?;last=Instant::now()}
@@ -37,6 +39,7 @@ pub fn capture(dir:&Path,stop:Arc<AtomicBool>,started:impl FnOnce(),mut level:im
   if block.is_empty(){thread::sleep(Duration::from_millis(4))}
  }
  spool.sync(dir)?;
+ if expired{return Err("Recording reached the 30-minute limit; audio retained".into())}
  if overrun.load(Ordering::Acquire){return Err("Audio buffer overflow; captured prefix retained".into())}
  if source_error.load(Ordering::Acquire){return Err("Microphone disconnected; captured prefix retained".into())}
  Ok(spool.samples)

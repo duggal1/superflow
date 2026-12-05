@@ -86,6 +86,13 @@ impl Runtime{
  fn stop_capture(&self,id:&str){self.update_session(id,|i|if let Some(a)=i.active.as_ref(){a.stop.store(true,Ordering::Release)})}
  fn work(&self,rx:mpsc::Receiver<Job>){
   let mut engine:Option<Engine>=None;let root=self.root.join("models");
+  // The old database lives outside the new application support directory.
+  #[cfg(target_os="macos")] if let Some(home)=std::env::var_os("HOME"){
+   let legacy=std::path::PathBuf::from(home).join("Library/Application Support/Superflow/Superflow.sqlite");
+   if legacy.is_file()&&self.store.setting("legacy_import").is_ok_and(|v|v.as_deref()!=Some("complete")){
+    if let Err(e)=self.store.import_legacy(&legacy){let _=self.store.set("legacy_import","failed");eprintln!("Legacy import failed: {e}")}
+   }
+  }
   while let Ok(job)=rx.recv(){match job{
    Job::Prepare{install}=>{
     let mut last=Instant::now()-Duration::from_millis(120);

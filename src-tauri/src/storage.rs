@@ -12,17 +12,19 @@ pub fn atomic(path:&Path, data:&[u8])->R<()> {
  if let Some(parent)=path.parent(){fs::File::open(parent).and_then(|f|f.sync_all()).map_err(err)?}
  Ok(())
 }
-pub struct Store(Mutex<Connection>);
+pub struct Store(Mutex<Connection>, #[allow(dead_code)] fs::File);
 #[derive(Serialize)]
 pub struct Entry {pub id:String,pub started_at:String,pub status:String,pub raw_text:String,pub final_text:String,pub insertion_status:String,pub error:String,pub samples:i64}
 impl Store {
  pub fn open(root:&Path)->R<Self>{
   fs::create_dir_all(root).map_err(err)?;
   #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;fs::set_permissions(root,fs::Permissions::from_mode(0o700)).map_err(err)?;}
+  let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("instance.lock")).map_err(err)?;
+  #[cfg(unix)] {use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Another Superflow process owns this library".into())}}
   let db=Connection::open(root.join("dictation.sqlite3")).map_err(err)?;
   db.busy_timeout(std::time::Duration::from_secs(3)).map_err(err)?;
   db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT, status TEXT NOT NULL, raw_text TEXT NOT NULL DEFAULT '', final_text TEXT NOT NULL DEFAULT '', insertion_status TEXT NOT NULL DEFAULT 'none', error TEXT NOT NULL DEFAULT '', samples INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS history_time ON sessions(started_at DESC,id DESC); CREATE INDEX IF NOT EXISTS recovery_status ON sessions(status); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS dictionary(spoken TEXT PRIMARY KEY, canonical TEXT NOT NULL); UPDATE sessions SET status='interrupted', insertion_status=CASE WHEN insertion_status='posting' THEN 'uncertain' ELSE insertion_status END WHERE status IN ('recording','processing','inserting');").map_err(err)?;
-  Ok(Self(Mutex::new(db)))
+  Ok(Self(Mutex::new(db),lock))
  }
  fn conn(&self)->R<std::sync::MutexGuard<'_,Connection>>{self.0.lock().map_err(err)}
  pub fn begin(&self,id:&str)->R<()> {self.conn()?.execute("INSERT INTO sessions(id,started_at,status) VALUES(?1,?2,'recording')",params![id,now()]).map_err(err)?;Ok(())}
@@ -41,6 +43,65 @@ impl Store {
  pub fn set(&self,key:&str,value:&str)->R<()> {self.conn()?.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(err)?;Ok(())}
  pub fn dictionary(&self)->R<Vec<(String,String)>>{let c=self.conn()?;let mut s=c.prepare("SELECT spoken,canonical FROM dictionary ORDER BY length(spoken) DESC,spoken LIMIT 1000").map_err(err)?;let r=s.query_map([],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;r.collect::<Result<Vec<_>,_>>().map_err(err)}
  pub fn add_word(&self,spoken:&str,canonical:&str)->R<()> {if spoken.trim().is_empty()||canonical.trim().is_empty()||spoken.len()>128||canonical.len()>128{return Err("Enter two terms of 1–128 bytes".into())}self.conn()?.execute("INSERT INTO dictionary VALUES(?1,?2) ON CONFLICT(spoken) DO UPDATE SET canonical=excluded.canonical",params![spoken.trim(),canonical.trim()]).map_err(err)?;Ok(())}
+ pub fn import_legacy(&self,path:&Path)->R<(usize,usize)>{
+  use rusqlite::OpenFlags;
+  let source=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
+  source.busy_timeout(std::time::Duration::from_secs(3)).map_err(err)?;
+  source.execute_batch("PRAGMA query_only=ON; BEGIN").map_err(err)?;
+  let version:i64=source.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(err)?;
+  if !(1..=6).contains(&version){return Err(format!("Unsupported legacy schema version {version}"))}
+  let mut dest=self.conn()?;let tx=dest.transaction().map_err(err)?;
+  let mut sessions=0usize;let mut words=0usize;
+  {
+   let mut q=source.prepare("SELECT s.id,s.started_at,s.ended_at,s.status,g.idx,g.raw_text,g.cleaned_text FROM sessions s LEFT JOIN segments g ON g.session_id=s.id WHERE s.kind='dictation' ORDER BY s.id,g.idx").map_err(err)?;
+   let mut rows=q.query([]).map_err(err)?;
+   let mut current:Option<(String,String,Option<String>,String,String,String)>=None;
+   let flush=|entry:(String,String,Option<String>,String,String,String)|->R<usize>{
+    let (id,start,end,status,raw,clean)=entry;
+    if raw.is_empty()&&clean.is_empty(){return Ok(0)}
+    let imported_status=if ["recording","finalizing","interrupted"].contains(&status.as_str()){"interrupted"}else{"complete"};
+    tx.execute("INSERT OR IGNORE INTO sessions(id,started_at,ended_at,status,raw_text,final_text,insertion_status,error,samples) VALUES(?1,?2,?3,?4,?5,?6,'legacy_import','',0)",params![id,start,end,imported_status,raw,clean]).map_err(err)
+   };
+   let time=|seconds:f64|->R<String>{
+    if !seconds.is_finite(){return Err("Invalid legacy timestamp".into())}
+    chrono::DateTime::from_timestamp_millis((seconds*1000.) as i64).map(|t|t.to_rfc3339()).ok_or("Invalid legacy timestamp".into())
+   };
+   while let Some(row)=rows.next().map_err(err)?{
+    let id:String=row.get(0).map_err(err)?;
+    // The donor uses UUID identifiers; retain a deterministic identity across imports.
+    let id=uuid::Uuid::parse_str(&id).map_err(err)?.to_string();
+    if current.as_ref().is_none_or(|entry|entry.0!=id){
+     if let Some(entry)=current.take(){sessions+=flush(entry)?}
+     let start=time(row.get(1).map_err(err)?)?;
+     let end:Option<f64>=row.get(2).map_err(err)?;
+     current=Some((id,start,end.map(time).transpose()?,row.get(3).map_err(err)?,String::new(),String::new()));
+    }
+    let raw:Option<String>=row.get(5).map_err(err)?;
+    let clean:Option<String>=row.get(6).map_err(err)?;
+    if let Some(entry)=current.as_mut(){
+     if let Some(raw)=raw{if !raw.is_empty(){if !entry.4.is_empty(){entry.4.push('\n')}entry.4.push_str(&raw)}}
+     if let Some(clean)=clean{if !clean.is_empty(){if !entry.5.is_empty(){entry.5.push('\n')}entry.5.push_str(&clean)}}
+    }
+   }
+   if let Some(entry)=current.take(){sessions+=flush(entry)?}
+  }
+  {
+   // Scoped and learned rules stay in the original. Never broaden their application.
+   let sql=if version>=5{"SELECT triggers,canonical FROM lexicon_entries WHERE enabled=1 AND kind='term' AND source='user' AND app_scope IS NULL"}else{"SELECT triggers,canonical FROM lexicon_entries WHERE enabled=1 AND kind='term' AND source='user'"};
+   let mut q=source.prepare(sql).map_err(err)?;
+   let mut rows=q.query([]).map_err(err)?;
+   while let Some(row)=rows.next().map_err(err)?{
+    let triggers:String=row.get(0).map_err(err)?;let canonical:String=row.get(1).map_err(err)?;
+    let triggers:Vec<String>=serde_json::from_str(&triggers).map_err(err)?;
+    for spoken in triggers{if !spoken.trim().is_empty()&&!canonical.trim().is_empty()&&spoken.len()<=128&&canonical.len()<=128{
+     words+=tx.execute("INSERT OR IGNORE INTO dictionary(spoken,canonical) SELECT ?1,?2 WHERE (SELECT count(*) FROM dictionary)<1000",params![spoken.trim(),canonical.trim()]).map_err(err)?;
+    }}
+   }
+  }
+  tx.execute("INSERT INTO settings(key,value) VALUES('legacy_import','complete') ON CONFLICT(key) DO UPDATE SET value=excluded.value",[]).map_err(err)?;
+  tx.commit().map_err(err)?;
+  Ok((sessions,words))
+ }
  pub fn get_entry(&self,id:&str)->R<Entry>{
   self.conn()?.query_row("SELECT id,started_at,status,raw_text,final_text,insertion_status,error,samples FROM sessions WHERE id=?1",[id],|r|Ok(Entry{id:r.get(0)?,started_at:r.get(1)?,status:r.get(2)?,raw_text:r.get(3)?,final_text:r.get(4)?,insertion_status:r.get(5)?,error:r.get(6)?,samples:r.get(7)?})).map_err(err)
  }
@@ -49,3 +110,26 @@ impl Store {
  pub fn stats(&self)->R<(i64,i64)>{self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status!='practice'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)}
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn uncertain_delivery_never_reposts(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let s=Store::open(&p).unwrap();s.begin("x").unwrap();s.raw("x","hello",16000).unwrap();s.final_text("x","Hello.").unwrap();s.posting("x").unwrap();assert!(s.posting("x").is_err());drop(s);let s=Store::open(&p).unwrap();let rows=s.history(0,"").unwrap();assert_eq!(rows[0].insertion_status,"uncertain");assert!(s.posting("x").is_err());drop(s);fs::remove_dir_all(p).unwrap();}}
+
+#[cfg(test)]
+mod legacy_tests {
+ use super::*;
+ #[test] fn imports_once_without_changing_source(){
+  let base=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&base).unwrap();
+  let legacy=base.join("old.sqlite");
+  let db=Connection::open(&legacy).unwrap();
+  db.execute_batch("PRAGMA user_version=6; CREATE TABLE sessions(id TEXT,kind TEXT,started_at REAL,ended_at REAL,status TEXT); CREATE TABLE segments(session_id TEXT,idx INTEGER,raw_text TEXT,cleaned_text TEXT); CREATE TABLE lexicon_entries(triggers TEXT,canonical TEXT,enabled INTEGER,kind TEXT,source TEXT,app_scope TEXT);").unwrap();
+  let id=uuid::Uuid::new_v4().to_string();
+  db.execute("INSERT INTO sessions VALUES(?1,'dictation',1700000000,1700000001,'complete')",[&id]).unwrap();
+  db.execute("INSERT INTO segments VALUES(?1,0,'raw words','Clean words.')",[&id]).unwrap();
+  db.execute("INSERT INTO lexicon_entries VALUES(?1,'Superflow',1,'term','user',NULL)",[r#"["super flow"]"#]).unwrap();
+  drop(db);let before=fs::read(&legacy).unwrap();
+  let dest=base.join("new");let store=Store::open(&dest).unwrap();
+  assert_eq!(store.import_legacy(&legacy).unwrap(),(1,1));
+  assert_eq!(store.import_legacy(&legacy).unwrap(),(0,0));
+  assert_eq!(store.history(0,"").unwrap()[0].insertion_status,"legacy_import");
+  assert_eq!(store.dictionary().unwrap(),vec![("super flow".into(),"Superflow".into())]);
+  assert_eq!(before,fs::read(&legacy).unwrap());drop(store);fs::remove_dir_all(base).unwrap();
+ }
+ #[cfg(unix)] #[test]fn rejects_second_instance(){let p=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let first=Store::open(&p).unwrap();assert!(Store::open(&p).is_err());drop(first);drop(Store::open(&p).unwrap());fs::remove_dir_all(p).unwrap();}
+}

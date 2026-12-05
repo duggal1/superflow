@@ -75,3 +75,21 @@ pub fn inspect(input:&str,output:&str)->R<String>{
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn idempotent_lists(){let x="1. Next.js 16.5\n2. 120 FPS";assert_eq!(format(&format(x)),x);assert_eq!(inspect(x,x).unwrap(),x);assert!(inspect(x,"1. Next.js 16.4").is_err());}#[test]fn numbers_are_contextual(){assert_eq!(normalize_quantities("twenty five milliseconds and six gigabytes"),"25 milliseconds and 6 GB");assert_eq!(normalize_quantities("twenty to thirty milliseconds"),"20–30 milliseconds");assert_eq!(normalize_quantities("I have one thing"),"I have one thing");assert_eq!(normalize_quantities("fifteen dollars"),"$15");}
 #[test]fn literals(){let x=basic("Use next js sixteen point five and one hundred twenty fps",&[]).unwrap();assert_eq!(x,"Use Next.js 16.5 and 120 FPS");assert_eq!(basic(&x,&[]).unwrap(),x);}}
+
+pub fn cleanup_groups(input:&str)->R<Vec<&str>>{
+ // Prefer complete paragraph/sentence boundaries. Reject indivisible oversized text
+ // instead of cutting a protected literal or sending overlapping words to the model.
+ const MAX_BYTES:usize=2200;const MAX_GROUPS:usize=48;
+ if input.is_empty(){return Err("No text to clean".into())}
+ let mut groups=Vec::new();let mut remaining=input.trim();
+ while remaining.len()>MAX_BYTES{
+  let mut end=MAX_BYTES;while !remaining.is_char_boundary(end){end-=1}
+  let prefix=&remaining[..end];
+  let cut=prefix.rfind("\n\n").map(|i|i+2).or_else(||prefix.rmatch_indices(". ").next().map(|(i,_)|i+2)).or_else(||prefix.rmatch_indices("? ").next().map(|(i,_)|i+2)).or_else(||prefix.rmatch_indices("! ").next().map(|(i,_)|i+2)).ok_or("Long dictation has no safe cleanup boundary")?;
+  let (head,tail)=remaining.split_at(cut);groups.push(head.trim());remaining=tail.trim_start();
+  if groups.len()>=MAX_GROUPS{return Err("Dictation exceeds cleanup group limit".into())}
+ }
+ if !remaining.is_empty(){groups.push(remaining)}
+ Ok(groups)
+}
+#[cfg(test)]mod group_tests{use super::*;#[test]fn nonoverlapping_groups(){let sentence="This is a complete sentence with words. ";let s=sentence.repeat(170);let groups=cleanup_groups(&s).unwrap();assert!(groups.len()>1);assert_eq!(groups.join(" "),s.trim());assert!(cleanup_groups(&"x".repeat(2300)).is_err());}}
