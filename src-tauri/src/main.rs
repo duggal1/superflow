@@ -22,7 +22,7 @@ fn permission_status()->Permissions{Permissions{microphone:state(0),accessibilit
 fn request_permission(permission:String,settings:bool)->Result<(),AppError>{
     let kind=match permission.as_str(){"microphone"=>0,"accessibility"=>1,"inputMonitoring"=>2,_=>return Err(error("invalid_permission","Unknown permission."))};
     #[cfg(target_os="macos")]
-    {unsafe{superflow_request_permission(kind,i32::from(settings));} Ok(())}
+    {unsafe{superflow_request_permission(kind,if settings { 1 } else { 0 });} Ok(())}
     #[cfg(not(target_os="macos"))]
     {let _=(kind,settings);Err(error("unsupported_platform","Permission setup requires macOS."))}
 }

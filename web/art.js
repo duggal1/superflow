@@ -200,7 +200,7 @@ void main(){
 }`;
 export function mountArt(canvas){
  const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});let scene=0,program,observer;
- function staticArt(){canvas.hidden=true;canvas.parentElement.style.background='#182332';}
+ function staticArt(){canvas.hidden=true;canvas.parentElement.style.background='#182332';canvas.parentElement.setAttribute('aria-label','Artwork unavailable');canvas.parentElement.querySelector('.art-caption span:last-child').textContent='Artwork unavailable';}
  if(!gl){staticArt();return {setScene(){}}}
  function shader(type,source){const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
  try{

@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import ApplicationServices
 import IOKit.hid
+import Foundation
 
 // Native queries adapted from Superflow 2's SystemPermissionGate.
 @_cdecl("superflow_permission_status")
@@ -13,8 +14,8 @@ public func permissionStatus(_ kind: Int32) -> Int32 {
         case .notDetermined: return 0
         default: return 2
         }
-    case 1: return AXIsProcessTrusted() ? 1 : 0
-    case 2: return CGPreflightListenEventAccess() && IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted ? 1 : 0
+    case 1: return AXIsProcessTrusted() ? 1 : (UserDefaults.standard.bool(forKey: "permission.asked.1") ? 2 : 0)
+    case 2: return CGPreflightListenEventAccess() && IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted ? 1 : (UserDefaults.standard.bool(forKey: "permission.asked.2") ? 2 : 0)
     default: return 3
     }
 }
@@ -23,6 +24,7 @@ public func permissionStatus(_ kind: Int32) -> Int32 {
 public func requestPermission(_ kind: Int32, _ settings: Int32) {
     DispatchQueue.main.async {
         if settings == 0 {
+            UserDefaults.standard.set(true, forKey: "permission.asked.\(kind)")
             switch kind {
             case 0: AVCaptureDevice.requestAccess(for: .audio) { _ in }
             case 1: _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)

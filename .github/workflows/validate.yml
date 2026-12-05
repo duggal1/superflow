@@ -1,0 +1,31 @@
+name: Validate onboarding
+on:
+  pull_request:
+  push:
+    branches: [rebuild/plan-a-onboarding]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check web/onboarding.js && node --check web/art.js
+      - run: npm install --no-save --no-package-lock playwright@1.51.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/onboarding.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: onboarding-screenshot
+          path: onboarding.png
+  native:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
