@@ -1,0 +1,61 @@
+use std::{path::Path,num::NonZeroU32,time::{Duration,Instant},sync::atomic::{AtomicBool,Ordering},fs::File,thread};
+use sherpa_onnx::{OnlineRecognizer,OnlineRecognizerConfig,VadModelConfig,VoiceActivityDetector};
+use llama_cpp_2::{llama_backend::LlamaBackend,model::{LlamaModel,params::LlamaModelParams},context::params::LlamaContextParams,llama_batch::LlamaBatch,sampling::LlamaSampler};
+use crate::{storage::{R,err},audio_spool};
+pub struct Engine{asr:OnlineRecognizer,vad:VoiceActivityDetector,model:LlamaModel,backend:LlamaBackend}
+impl Engine{
+ pub fn load(root:&Path)->R<Self>{
+  let p=|name:&str|Some(root.join(name).to_string_lossy().into_owned());
+  let mut cfg=OnlineRecognizerConfig::default();
+  cfg.feat_config.sample_rate=16000;cfg.feat_config.feature_dim=80;
+  cfg.model_config.transducer.encoder=p("encoder.int8.onnx");cfg.model_config.transducer.decoder=p("decoder.int8.onnx");cfg.model_config.transducer.joiner=p("joiner.int8.onnx");cfg.model_config.tokens=p("tokens.txt");
+  cfg.model_config.num_threads=4;cfg.model_config.provider=Some("cpu".into());cfg.enable_endpoint=false;cfg.decoding_method=Some("greedy_search".into());
+  let asr=OnlineRecognizer::create(&cfg).ok_or("Nemotron initialization failed")?;
+  let mut v=VadModelConfig::default();v.sample_rate=16000;v.num_threads=1;v.provider=Some("cpu".into());v.silero_vad.model=p("silero.onnx");v.silero_vad.threshold=0.30;v.silero_vad.min_silence_duration=0.8;v.silero_vad.min_speech_duration=0.1;v.silero_vad.window_size=512;v.silero_vad.max_speech_duration=30.;
+  let vad=VoiceActivityDetector::create(&v,40.).ok_or("Silero initialization failed")?;
+  let backend=LlamaBackend::init().map_err(err)?;
+  let model=LlamaModel::load_from_file(&backend,root.join("s1.gguf"),&LlamaModelParams::default()).map_err(err)?;
+  Ok(Self{asr,vad,model,backend})
+ }
+ pub fn recognize(&self,dir:&Path,done:&AtomicBool,mut event:impl FnMut(String,bool))->R<(String,u64)>{
+  self.vad.reset();let stream=self.asr.create_stream();stream.set_option("language","auto");
+  let mut consumed=0u64;let mut file=None;let mut previous=String::new();let began=Instant::now();
+  loop{
+   let available=match audio_spool::checkpoint(dir){Ok(n)=>n,Err(e)=>{if done.load(Ordering::Acquire){return Err(e)}if began.elapsed()>Duration::from_secs(10)&&file.is_none(){return Err("No durable microphone audio".into())}thread::sleep(Duration::from_millis(30));continue}};
+   if file.is_none(){file=Some(File::open(dir.join("audio.asr.f32le")).map_err(err)?)}
+   while consumed<available{
+    let n=(available-consumed).min(2560) as usize;
+    let samples=audio_spool::read_samples(file.as_mut().ok_or("Missing audio journal")?,n)?;
+    // VAD is metadata only, not an audio admission gate.
+    self.vad.accept_waveform(&samples);while !self.vad.is_empty(){self.vad.pop()}
+    stream.accept_waveform(16000,&samples);while self.asr.is_ready(&stream){self.asr.decode(&stream)}
+    consumed+=n as u64;
+    if let Some(r)=self.asr.get_result(&stream){if r.text!=previous{previous=r.text.clone();event(previous.clone(),self.vad.detected())}}
+   }
+   if done.load(Ordering::Acquire)&&consumed==audio_spool::checkpoint(dir)?{break}
+   thread::sleep(Duration::from_millis(25));
+  }
+  stream.input_finished();while self.asr.is_ready(&stream){self.asr.decode(&stream)}
+  let text=self.asr.get_result(&stream).ok_or("Nemotron returned no result")?.text.trim().to_owned();
+  if text.is_empty(){return Err("No words recognized; audio retained".into())}
+  Ok((text,consumed))
+ }
+ pub fn cleanup(&self,input:&str)->R<String>{
+  let prompt=format!("<|im_start|>system\nYou are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.<|im_end|>\n<|im_start|>user\n[Styling: semi-formal] [Structure: prose] [Context: general]\n{input}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
+  if input.contains("<|im_")||input.contains("<think>"){return Err("Transcript contains reserved model control tokens".into())}
+  let vocab=self.model.vocab();let tokens=vocab.tokenize(prompt.as_bytes(),true,true);
+  if tokens.is_empty()||tokens.len()>3000{return Err("Dictation exceeds current cleanup context; raw text retained".into())}
+  let mut ctx=self.model.new_context(&self.backend,LlamaContextParams::default().with_n_ctx(NonZeroU32::new(4096)).with_n_batch(4096).with_n_threads(4).with_n_threads_batch(4)).map_err(err)?;
+  let mut batch=LlamaBatch::new(4096,1);
+  for (i,t) in tokens.iter().enumerate(){batch.add(*t,i as i32,&[0],i+1==tokens.len()).map_err(err)?}
+  ctx.decode(&mut batch).map_err(err)?;let mut sampler=LlamaSampler::greedy();let mut bytes=Vec::new();let start=Instant::now();
+  let limit=(4096-tokens.len()).min(1024);
+  for i in 0..limit{
+   if start.elapsed()>Duration::from_secs(90){return Err("S1 cleanup deadline exceeded".into())}
+   let t=sampler.sample(&ctx,batch.n_tokens()-1);sampler.accept(t);
+   if vocab.is_eog(t){return String::from_utf8(bytes).map_err(err)}
+   bytes.extend(vocab.token_to_piece(t,false,None));batch.clear();batch.add(t,(tokens.len()+i)as i32,&[0],true).map_err(err)?;ctx.decode(&mut batch).map_err(err)?;
+  }
+  Err("S1 output reached the token limit; raw text retained".into())
+ }
+}
