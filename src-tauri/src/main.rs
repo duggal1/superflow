@@ -41,11 +41,14 @@ fn command<T>(r:Result<T,String>)->Result<T,AppError>{r.map_err(|message|AppErro
 #[tauri::command]fn finish_setup(runtime:State<'_,Arc<Runtime>>,app:AppHandle)->Result<(),AppError>{
  command((||{if runtime.snapshot()?.engine!="ready"||state(0)!="granted"||state(1)!="granted"||state(2)!="granted"||runtime.store.setting("practice_passed")?.as_deref()!=Some("true"){return Err("Finish permissions, model setup and practice first".into())}native::refresh_hotkey(&app)?;runtime.store.set("onboarding","true")})())
 }
+#[tauri::command]async fn copy_text(app:AppHandle,text:String)->Result<(),AppError>{if text.len()>1024*1024{return command(Err("Text exceeds clipboard limit".into()))}command(native::copy(&app,&text))}
+#[tauri::command]async fn play_audio(runtime:State<'_,Arc<Runtime>>,id:String,app:AppHandle)->Result<(),AppError>{command(runtime.play_audio(&id,&app))}
+#[tauri::command]fn recover_session(runtime:State<'_,Arc<Runtime>>,id:String)->Result<(),AppError>{command(runtime.inner().recover(&id))}
 #[tauri::command]fn dictionary(runtime:State<'_,Arc<Runtime>>)->Result<Vec<(String,String)>,AppError>{command(runtime.store.dictionary())}
 #[tauri::command]fn add_word(runtime:State<'_,Arc<Runtime>>,spoken:String,canonical:String)->Result<(),AppError>{command(runtime.store.add_word(&spoken,&canonical))}
 fn main(){
  tauri::Builder::default().setup(|app|{
   let root=app.path().app_data_dir()?;let runtime=Runtime::new(root,app.handle().clone()).map_err(std::io::Error::other)?;
   app.manage(runtime.clone());native::register(app.handle(),runtime).map_err(std::io::Error::other)?;Ok(())
- }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word]).run(tauri::generate_context!()).expect("Superflow runtime failed");
+ }).invoke_handler(tauri::generate_handler![permission_status,request_permission,snapshot,prepare_models,begin_dictation,end_dictation,history,stats,setup_complete,finish_setup,dictionary,add_word,copy_text,play_audio,recover_session]).run(tauri::generate_context!()).expect("Superflow runtime failed");
 }

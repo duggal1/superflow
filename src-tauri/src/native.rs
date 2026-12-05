@@ -34,3 +34,29 @@ pub fn notch(app:&AppHandle,phase:i32,level:f32){
  #[cfg(target_os="macos")] {let _=app.run_on_main_thread(move||unsafe{superflow_notch(phase,level)});}
  #[cfg(not(target_os="macos"))] let _=(app,phase,level);
 }
+
+#[cfg(target_os="macos")]
+unsafe extern "C"{
+ fn superflow_copy(text:*const std::ffi::c_char)->i32;
+ fn superflow_play(path:*const std::ffi::c_char)->i32;
+}
+pub fn copy(app:&AppHandle,text:&str)->R<()>{
+ #[cfg(target_os="macos")]{let value=CString::new(text).map_err(err)?;let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_copy(value.as_ptr())});}).map_err(err)?;if rx.recv_timeout(Duration::from_secs(3)).map_err(err)?==1{Ok(())}else{Err("Clipboard write failed".into())}}
+ #[cfg(not(target_os="macos"))]{let _=(app,text);Err("Clipboard requires macOS".into())}
+}
+pub fn play(app:&AppHandle,path:&std::path::Path)->R<()>{
+ #[cfg(target_os="macos")]{let value=CString::new(path.to_string_lossy().as_bytes()).map_err(err)?;let(tx,rx)=mpsc::sync_channel(1);app.run_on_main_thread(move||{let _=tx.send(unsafe{superflow_play(value.as_ptr())});}).map_err(err)?;if rx.recv_timeout(Duration::from_secs(3)).map_err(err)?==1{Ok(())}else{Err("Audio playback failed".into())}}
+ #[cfg(not(target_os="macos"))]{let _=(app,path);Err("Playback requires macOS".into())}
+}
+pub fn make_wave(dir:&std::path::Path,samples:u64,path:&std::path::Path)->R<()>{
+ use std::io::Write;
+ let bytes=u32::try_from(samples.checked_mul(2).ok_or("Audio length overflow")?).map_err(err)?;
+ let total=bytes.checked_add(36).ok_or("Audio file exceeds WAV size")?;
+ let mut pcm=std::fs::File::open(dir.join("audio.asr.f32le")).map_err(err)?;
+ let tmp=path.with_extension("tmp");let mut out=std::fs::File::create(&tmp).map_err(err)?;
+ out.write_all(b"RIFF").and_then(|_|out.write_all(&total.to_le_bytes())).and_then(|_|out.write_all(b"WAVEfmt ")).map_err(err)?;
+ for v in [16u32,0x00010001,16000,32000,0x00100002]{out.write_all(&v.to_le_bytes()).map_err(err)?;}
+ out.write_all(b"data").and_then(|_|out.write_all(&bytes.to_le_bytes())).map_err(err)?;
+ let mut remaining=samples;while remaining>0{let n=remaining.min(4096)as usize;let block=crate::audio_spool::read_samples(&mut pcm,n)?;let buffer:Vec<u8>=block.into_iter().flat_map(|x|((x.clamp(-1.,1.)*32767.)as i16).to_le_bytes()).collect();out.write_all(&buffer).map_err(err)?;remaining-=n as u64}
+ out.sync_all().map_err(err)?;drop(out);std::fs::rename(tmp,path).map_err(err)?;Ok(())
+}

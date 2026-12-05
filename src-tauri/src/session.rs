@@ -56,6 +56,7 @@ impl Runtime{
     let result=(||->R<String>{
       let e=engine.as_ref().ok_or("Models did not initialize")?;
       let recognition=e.recognize(&dir,&done,|partial,speech|self.update(|i|{i.snapshot.partial=partial;i.snapshot.speech=speech}));
+      if recognition.is_err(){self.update(|i|if let Some(a)=i.active.as_ref(){a.stop.store(true,Ordering::Release)})}
       let capture_status=capture_result.recv().map_err(err)?;
       let (raw,samples)=recognition?;
       capture_status?;
@@ -74,6 +75,22 @@ impl Runtime{
     self.update(|i|{i.active=None;i.snapshot.level=0.;i.snapshot.speech=false;match result{Ok(t)=>{i.snapshot.phase="complete".into();i.snapshot.final_text=t},Err(e)=>{i.snapshot.phase="failed".into();i.snapshot.error=e}}});
    }
   }}
+ }
+ pub fn play_audio(&self,id:&str,app:&AppHandle)->R<()>{
+  let id=uuid::Uuid::parse_str(id).map_err(err)?.to_string();let dir=self.root.join("sessions").join(id);
+  let samples=crate::audio_spool::checkpoint(&dir)?;let path=dir.join("playback.wav");
+  crate::native::make_wave(&dir,samples,&path)?;crate::native::play(app,&path)
+ }
+ pub fn recover(self:&Arc<Self>,id:&str)->R<()>{
+  let id=uuid::Uuid::parse_str(id).map_err(err)?.to_string();let mut i=self.inner.lock().map_err(err)?;
+  if i.active.is_some()||i.snapshot.engine!="ready"{return Err("Wait for the engine and current recording".into())}
+  if !self.store.recoverable(&id)?{return Err("This session cannot be recovered automatically".into())}
+  let dir=self.root.join("sessions").join(&id);let samples=crate::audio_spool::checkpoint(&dir)?;
+  if samples==0{return Err("No durable audio in this session".into())}
+  self.store.state(&id,"processing")?;let stop=Arc::new(AtomicBool::new(true));let(tx,rx)=mpsc::sync_channel(1);tx.send(Ok(samples)).map_err(err)?;
+  i.active=Some(Active{stop:stop.clone()});i.snapshot.id=Some(id.clone());i.snapshot.phase="processing".into();i.snapshot.error.clear();i.snapshot.partial.clear();i.snapshot.final_text.clear();i.snapshot.insertion.clear();
+  if self.tx.try_send(Job::Record{id:id.clone(),dir,done:stop,capture_result:rx,practice:true,target:0}).is_err(){i.active=None;self.store.fail(&id,"Inference worker unavailable")?;return Err("Inference worker unavailable".into())}
+  Ok(())
  }
  pub fn history(&self,offset:u32,q:&str)->R<Vec<Entry>>{if q.len()>256{return Err("Search is too long".into())}self.store.history(offset,q)}
 }

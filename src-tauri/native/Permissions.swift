@@ -207,3 +207,24 @@ public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) ->
     }
     return hotkeyMonitor == nil ? 0 : 1
 }
+
+import AVFoundation
+private var playback: AVAudioPlayer?
+@_cdecl("superflow_play")
+public func playAudio(_ path: UnsafePointer<CChar>?) -> Int32 {
+    guard let path, let value = String(validatingUTF8:path) else { return 0 }
+    do {
+        playback?.stop()
+        let player = try AVAudioPlayer(contentsOf:URL(fileURLWithPath:value))
+        playback=player
+        return player.play() ? 1 : 0
+    } catch { return 0 }
+}
+@_cdecl("superflow_copy")
+public func copyText(_ text: UnsafePointer<CChar>?) -> Int32 {
+    guard let text, let value=String(validatingUTF8:text) else {return 0}
+    pendingRestore?();pendingRestore=nil
+    let board=NSPasteboard.general
+    board.clearContents()
+    return board.setString(value,forType:.string) ? 1 : 0
+}
