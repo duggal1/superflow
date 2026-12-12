@@ -1,0 +1,83 @@
+# git.yaml
+# Binding for every task that touches git.
+
+repo:
+  not_initialized: >
+    No git repository, or no remote? Stop and ask the user for the repository
+    URL so you can initialize it. Never create, guess, or improvise a repo or remote.
+
+mode:
+  default:
+    when: every task, regardless of agent count. Supersedes the old template solo rule.
+    target: >
+      NEVER commit or push directly to main. No exceptions for simple work: simple
+      work still goes branch + PR, it just may be merged by the agent afterwards
+      (see flow.every_task). The old "commit straight to main, no branches" rule
+      was wrong and is removed entirely. Do not resurrect it.
+    branches: >
+      Agent works on its own branch: agent/<id>/<task-slug>, created fresh from an
+      up-to-date main for each task. Never reuse a merged branch. When several
+      agents are active, each agent still uses its own agent/<id>/... namespace.
+  serious_work:
+    when: >
+      Critical or hard to undo: migrations, auth, credentials/secrets, billing or
+      money, data deletion or data-model changes, releases, big refactors,
+      anything touching agent rules/permissions themselves, or anything you are
+      unsure how to classify.
+    rule: >
+      Branch + PR as always, but leave the PR OPEN. Never merge it. Stop and
+      report the PR so the user can review it first. When in doubt, treat it as
+      serious work.
+
+flow:
+  start: >
+    Pull main, then branch: git switch main && git pull origin main, then
+    git switch -c agent/<id>/<task-slug>. All work happens on that branch.
+  every_task:
+    - git add <only the files this task touched> (never git add . into a dirty tree; never sweep in unrelated changes)
+    - git commit -m "<message>" (6-12 words, see commit_message)
+    - git merge main into your branch (sync before pushing; never rebase a pushed branch)
+    - git push origin agent/<id>/<task-slug>
+    - open a PR into main (gh pr create) with summary, test evidence, and what to check
+    - merge the PR yourself with a merge commit ONLY if the work is simple/non-critical AND checks are green
+    - if the work is critical/serious, checks fail, or you are unsure: do NOT merge. Leave the PR open, stop, and report the PR for the user's review
+  every_task_commit: Commit and push to your branch after every task. No batching. No "too small to commit". (To the branch, never to main.)
+
+conflicts:
+  prevent:
+    - Touch only the files your task needs. No drive-by reformatting.
+    - Pull or merge main before every push, so other agents' commits land cleanly.
+  resolve: >
+    Keep both sides' intent. Never stomp, drop, or overwrite another agent's work.
+    If a conflict can't be resolved without losing someone's work, stop and ask the user.
+  no_rebase: >
+    Never rebase a branch that is already pushed. It needs a force push, which is
+    forbidden. Sync by merging main into your branch.
+
+commit_message:
+  length: 6-12 words
+  style: Tell a teammate what happened. No changelog voice.
+  bad: "Made some changes to improve the login flow and fix bugs"
+  good: "Fix login redirect looping on expired sessions"
+  too_long: If it needs more than 12 words, the commit is too big. Split it.
+
+forbidden:
+  commands: [git restore, git reset, "git push --force", "git push --force-with-lease"]
+  rule: >
+    Each needs the user's explicit permission, every time. No exceptions for
+    "it seemed obviously right".
+  secrets: >
+    Never commit .env files, API keys, tokens, or credentials. If one is about to
+    be swept into a commit, stop and flag it. Do not add it.
+
+allowed: Everything else (diff, log, stash, checkout, pull, branch, merge, PR). The forbidden list is the entire boundary.
+
+summary:
+  - Always: own branch agent/<id>/<task-slug> + PR into main. Never commit or push directly to main, even for simple work
+  - Agent may merge its own PR only when simple/non-critical and checks are green
+  - Critical/serious work: leave the PR open for the user's review. When in doubt, do not merge
+  - Commit and push every task (to your branch), 6-12 word messages
+  - Pull main before branching, merge main into your branch before pushing
+  - No repo: ask for the URL
+  - reset, restore, force push: forbidden without permission
+  - No secrets in commits
