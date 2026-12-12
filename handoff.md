@@ -1,3 +1,7 @@
+# Paired replay on December 12
+
+DEGRADED. Rebuilt from the checked-in source. All 40 baseline raw texts reproduced exactly with auto. The manifest labels all 40 English. On 1,983 normalized Willow words, forced English reduced raw disagreement from 104.99% to 30.06%, script flips from 25/40 to 0/40, and increased number retention from 29/81 to 63/81. Willow agreement measures similarity only. See `.proof/codex-pass/{sha,auto.score,en.score}`. The earlier handoff follows.
+
 # Handoff: transcription quality work (stopped 2026-12-12)
 
 The quality agent was stopped by the user before it reported. The main session wrote this from what it left on disk. Read `summary.md` first; this file covers only the transcription-quality work.

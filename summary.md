@@ -1,7 +1,8 @@
 # 2026-12-12 — Superflow follow-up
 
 - Replaced both panda assets with the supplied wink, including the ASCII field, PNG and ICNS. All 11 PNG masks matched the grid. Chromium passed with simulated IPC and zero drops in four timing runs. Native UI NOT VERIFIED. Proof in `.proof/codex-pass/icon-check` and `.proof/codex-pass/shots/report.json`.
-- Rebuilding the benchmark in the existing target. The saved 40 baseline IDs match the manifest prefix. 123 rows remain.
+- Built the benchmark in the existing target. All 40 auto raws match baseline. Forced English reduced raw disagreement from 104.99% to 30.06% (1,983 Willow words) and flips from 25 to zero. DEGRADED replay. See handoff.md.
+- Updated IPC tables with all 30 commands and both new events. Proof in `.proof/codex-pass/ipc`.
 
 # Session 2026-12-12 (Opus 5.5 supervisor) — live log, newest first
 
