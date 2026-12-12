@@ -45,14 +45,16 @@ public func requestPermission(_ kind: Int32, _ settings: Int32) -> Int32 {
         if microphoneRequestInFlight { return 1 }
         microphoneRequestInFlight = true
         AVCaptureDevice.requestAccess(for: .audio) { _ in
-            DispatchQueue.main.async { microphoneRequestInFlight = false }
+            DispatchQueue.main.async { microphoneRequestInFlight = false; pushPermissions() }
         }
         return 1
     }
     if settings == 0 && status == 0 && kind == 2 {
         _ = CGRequestListenEventAccess()
+        pushPermissions()
         if permissionStatus(kind) == 1 { return 1 }
     }
+
     let pane: String
     switch kind {
     case 0: pane = "Privacy_Microphone"
@@ -72,7 +74,7 @@ private var verification: (pid: pid_t, element: AXUIElement, expected: String)?
 private var pendingRestore: (() -> Void)?
 private var restoreGeneration: UInt64 = 0
 private var notch: NSPanel?
-private var notchView: PixelNotchView?
+private var notchView: NotchView?
 private var keyHeld = false
 private var captureScreen: NSScreen?
 private var notchGeneration: UInt64 = 0
@@ -81,8 +83,9 @@ private var previousNotchPhase: Int32 = 0
 private func focused(_ pid: pid_t) -> AXUIElement? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &value) == .success,
-          let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-    return (value as! AXUIElement)
+          let value,
+          CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return unsafeBitCast(value, to: AXUIElement.self)
 }
 private func textAttribute(_ e: AXUIElement, _ name: String) -> String? {
     var value: CFTypeRef?
@@ -137,9 +140,10 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     if let old = textAttribute(current,kAXValueAttribute), old.utf16.count <= 262144 {
         var rawRange: CFTypeRef?
         if AXUIElementCopyAttributeValue(current,kAXSelectedTextRangeAttribute as CFString,&rawRange) == .success,
-           let rawRange, CFGetTypeID(rawRange) == AXValueGetTypeID() {
+           let rawRange,
+           CFGetTypeID(rawRange) == AXValueGetTypeID() {
             var range = CFRange()
-            let value = rawRange as! AXValue
+            let value = unsafeBitCast(rawRange, to: AXValue.self)
             if AXValueGetValue(value,.cfRange,&range), range.location >= 0, range.length >= 0,
                range.location <= old.utf16.count, range.length <= old.utf16.count - range.location {
                 let result=(old as NSString).replacingCharacters(in:NSRange(location:range.location,length:range.length),with:text)
@@ -212,158 +216,435 @@ public func verifyInsert() -> Int32 {
     return 1
 }
 
-// Same native material configuration as Lumen's FrostView.
-private final class NotchGlass: NSVisualEffectView {
-    override init(frame: NSRect) {
-        super.init(frame:frame)
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
-        isEmphasized = false
-        appearance = NSAppearance(named:.darkAqua)
-        wantsLayer = true
-        layer?.cornerRadius = 20
-        layer?.masksToBounds = true
-    }
-    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+// MARK: - Permission push
+// TCC has no change callback for these three, so watch every cheap signal that
+// precedes a change and re-read the frameworks; Rust drops repeats.
+public typealias PermissionCallback = @convention(c) (Int32, Int32, Int32) -> Void
+private var permissionCallback: PermissionCallback?
+private var permissionTimer: Timer?
+private var permissionObservers: [NSObjectProtocol] = []
+private var lastPermissions: [Int32] = []
+
+func pushPermissions(force: Bool = false) {
+    guard let callback = permissionCallback else { return }
+    let now = [permissionStatus(0), permissionStatus(1), permissionStatus(2)]
+    guard force || now != lastPermissions else { return }
+    lastPermissions = now
+    callback(now[0], now[1], now[2])
 }
-private final class PixelNotchView: NSView {
-    var amplitude: CGFloat = 0
-    var phase = 0
-    var hardwareInset: CGFloat = 0
-    var milestone: Int = 0
+
+@_cdecl("superflow_watch_permissions")
+public func watchPermissions(_ callback: PermissionCallback?, _ fast: Int32) -> Int32 {
+    guard let callback else { return 0 }
+    permissionCallback = callback
+    if permissionObservers.isEmpty {
+        // Posted when any app's Accessibility trust changes. AXIsProcessTrusted
+        // can lag the notification, so re-read a few times.
+        permissionObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
+            for delay in [0.0, 0.15, 0.5, 1.2] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { pushPermissions() }
+            }
+        })
+        permissionObservers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in pushPermissions() })
+        permissionObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in pushPermissions() })
+    }
+    permissionTimer?.invalidate()
+    permissionTimer = nil
+    if fast == 1 {
+        // Input Monitoring has no notification at all; 4 Hz only while a
+        // permission screen is on screen.
+        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in pushPermissions() }
+        timer.tolerance = 0.03
+        RunLoop.main.add(timer, forMode: .common)
+        permissionTimer = timer
+    }
+    pushPermissions(force: true)
+    return 1
+}
+
+// MARK: - Notch
+// One black shape that grows out of the hardware notch (or a pill at the top
+// of notchless screens). The panel frame never changes while shown; all motion
+// is drawn by a display-synced loop: spring for open/close, attack/release
+// smoothing for the measured level, a centre-out pixel trail for the wave.
+
+private struct Spring {
+    var value: CGFloat
+    var velocity: CGFloat = 0
+    var target: CGFloat
+    init(_ v: CGFloat) { value = v; target = v }
+    // Damping ratio 0.86: one barely visible overshoot, settles in ~300 ms.
+    mutating func step(_ dt: CGFloat, response: CGFloat = 0.30, damping: CGFloat = 0.86) {
+        let omega = 2 * CGFloat.pi / response
+        let force = -omega * omega * (value - target) - 2 * damping * omega * velocity
+        velocity += force * dt
+        value += velocity * dt
+        if abs(value - target) < 0.0005 && abs(velocity) < 0.002 { value = target; velocity = 0 }
+    }
+    var settled: Bool { value == target && velocity == 0 }
+    mutating func snap() { value = target; velocity = 0 }
+}
+
+private let glyphRows: [String: [String]] = [
+    "milestone": ["001111100","011000110","110000011","110111011","110000011","110111011","110000011","011111110","001111100"],
+    "attention": ["001111100","011000110","110010011","100010001","100010001","100000001","110010011","011000110","001111100"],
+    "complete": ["001111100","011000110","110000011","100000101","100101001","100010001","110000011","011000110","001111100"],
+    "microphone": ["000111000","001111100","001111100","101111101","101111101","100000001","011111110","000010000","001111100"],
+    "mark": ["000000000","000101000","000101000","010101010","010101010","010101010","000101000","000101000","000000000"],
+    "hold": ["000000000","011111110","010000010","010111010","010111010","010000010","011111110","000000000","000000000"],
+    "handsFree": ["001111100","011000110","010000010","111111111","111101111","111101111","111111111","111111111","000000000"],
+]
+
+private final class NotchView: NSView {
+    // Model, written by updateNotch / superflow_notch_mode.
+    var phase: Int32 = 0
+    var mode: Int32 = 0
+    var milestone = 0
+    var level: CGFloat = 0
+    var hasNotch = false
+    var notchWidth: CGFloat = 0
+    var barHeight: CGFloat = 32
+    var onClosed: (() -> Void)?
+
+    static let wing: CGFloat = 96
+    private var openness = Spring(0)
     private var shown: CGFloat = 0
-    private var trail = [CGFloat](repeating:0,count:8)
+    private var trail = [CGFloat](repeating: 0, count: 7)
+    private var shiftClock: CGFloat = 0
+    private var busyClock: CGFloat = 0
+    private var label = ""
+    private var previousLabel = ""
+    private var labelFade: CGFloat = 1
+    private var glyph = ""
+    private var lastTime: CFTimeInterval = 0
+    private var link: AnyObject?
     private var timer: Timer?
-    private let topEdge=NSGradient(starting:NSColor.white.withAlphaComponent(0.08),ending:NSColor.clear)
-    private let bottomEdge=NSGradient(starting:NSColor.clear,ending:NSColor.black.withAlphaComponent(0.35))
-    // Same nine-cell product grid as web/icons.js. Draw only a static glyph for non-recording states.
-    private static let stateGlyphs: [String:[String]] = [
-        "milestone": ["001111100","011000110","110000011","110111011","110000011","110111011","110000011","011111110","001111100" ],
-        "attention": ["001111100","011000110","110010011","100010001","100010001","100000001","110010011","011000110","001111100" ],
-        "complete": ["001111100","011000110","110000011","100000101","100101001","100010001","110000011","011000110","001111100" ],
-        "processing": ["000000000","000000000","000000000","110110011","110110011","000000000","000000000","000000000","000000000" ],
-        "microphone": ["000111000","001111100","001111100","101111101","101111101","100000001","011111110","000010000","001111100" ],
-        "mark": ["000000000","000101000","000101000","010101010","010101010","010101010","000101000","000101000","000000000" ]
-    ]
-    private func drawStateGlyph(_ name:String, x:CGFloat, y:CGFloat, scale:CGFloat) {
-        guard let rows=Self.stateGlyphs[name] else{return}
-        let color = name == "attention" ? NSColor(srgbRed:1,green:0.64,blue:0.69,alpha:1) : NSColor(srgbRed:0.58,green:0.77,blue:0.99,alpha:1)
-        color.setFill()
-        let path=NSBezierPath()
-        for (row,line) in rows.enumerated(){for (col,cell) in line.enumerated() where cell == "1" {
-            path.appendRect(NSRect(x:((x+CGFloat(col)*2)*scale).rounded()/scale,y:((y+CGFloat(row)*2)*scale).rounded()/scale,width:2,height:2))
-        }}
-        path.fill()
-    }
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     override var isFlipped: Bool { true }
-    func update(phase:Int,level:CGFloat) {
-        self.phase=phase;amplitude=phase == 1 ? level : 0
-        if phase != 1 {stop();needsDisplay=true;return}
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {shown=amplitude;trail=[CGFloat](repeating:shown,count:8);timer?.invalidate();timer=nil;needsDisplay=true;return}
-        if timer == nil {
-            let tick=Timer(timeInterval:1.0/60.0,repeats:true){[weak self] _ in self?.advance()}
-            timer=tick;RunLoop.main.add(tick,forMode:.common)
+    override var isOpaque: Bool { false }
+
+    func show() {
+        openness.target = 1
+        if reduceMotion { openness.snap() }
+        refreshLabel()
+        start()
+    }
+    func hide() {
+        openness.target = 0
+        level = 0
+        if reduceMotion { openness.snap() }
+        start()
+    }
+    func refreshLabel() {
+        let next: String
+        switch phase {
+        case 1: next = mode == 2 ? "Hands-free" : mode == 1 ? "Hold to talk" : "Listening"
+        case 2: next = "Processing"
+        case 3: next = "Saved"
+        case 4: next = "Needs you"
+        case 5: next = "Starting"
+        case 6: next = "No speech"
+        case 7: next = "\(milestone.formatted()) words"
+        default: next = label
+        }
+        glyph = phase == 7 ? "milestone" : phase == 4 ? "attention" : phase == 3 ? "complete"
+            : phase == 5 ? "microphone" : phase == 6 ? "mark" : ""
+        if next != label {
+            previousLabel = label
+            label = next
+            labelFade = reduceMotion || openness.value < 0.05 ? 1 : 0
+            start()
         }
     }
-    func stop(){timer?.invalidate();timer=nil;shown=0;amplitude=0;trail=[CGFloat](repeating:0,count:8)}
-    private func advance(){
-        shown += (amplitude-shown)*(amplitude>shown ? 0.61 : 0.24)
-        if shown<0.001 {shown=0}
-        trail.removeLast();trail.insert(shown,at:0);needsDisplay=true
-        if shown == 0 && amplitude == 0 && trail.allSatisfy({$0 == 0}) {timer?.invalidate();timer=nil}
-    }
-    override func draw(_ dirtyRect:NSRect){
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-            NSColor.black.setFill();NSBezierPath(roundedRect:bounds,xRadius:20,yRadius:20).fill()
+
+    // MARK: frame loop
+    private func start() {
+        guard link == nil && timer == nil else { return }
+        lastTime = 0
+        if #available(macOS 14.0, *) {
+            let displayLink = self.displayLink(target: self, selector: #selector(onDisplayLink(_:)))
+            displayLink.add(to: .main, forMode: .common)
+            link = displayLink
+        } else {
+            let fallback = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                self?.advance(CACurrentMediaTime())
+            }
+            RunLoop.main.add(fallback, forMode: .common)
+            timer = fallback
         }
-        // Inset lighting clipped to the panel: no outline or external shadow.
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(roundedRect:bounds,xRadius:20,yRadius:20).addClip()
-        topEdge?.draw(in:NSRect(x:0,y:0,width:bounds.width,height:8),angle:90)
-        bottomEdge?.draw(in:NSRect(x:0,y:bounds.height-10,width:bounds.width,height:10),angle:90)
-        NSGraphicsContext.restoreGraphicsState()
-        let centerY=hardwareInset+(bounds.height-hardwareInset)/2
-        let count=15, pixel:CGFloat=2, pitch:CGFloat=3
-        let start=bounds.maxX-12-CGFloat(count-1)*pitch-pixel
-        let scale=window?.backingScaleFactor ?? 1
-        func snap(_ n:CGFloat)->CGFloat{(n*scale).rounded()/scale}
-        if phase == 1 { for i in 0..<count{
-            let distance=abs(i-count/2),value=distance == 0 ? shown : trail[distance-1]
-            let half=min(4,max(0,Int((sqrt(value)*6).rounded())))
-            for y in -half...half{
-                let depth = half == 0 ? 0 : CGFloat(abs(y))/CGFloat(half)
-                let rgb: (CGFloat,CGFloat,CGFloat)=half == 0 ? (33,89,226) : depth >= 1 ? (239,246,255) : depth >= 0.75 ? (219,234,254) : depth >= 0.5 ? (37,99,235) : depth >= 0.25 ? (48,115,241) : (59,130,246)
-                NSColor(srgbRed:rgb.0/255,green:rgb.1/255,blue:rgb.2/255,alpha:1).setFill()
-                NSBezierPath(rect:NSRect(x:snap(start+CGFloat(i)*pitch),y:snap(centerY+CGFloat(y)*pitch-pixel/2),width:pixel,height:pixel)).fill()
+    }
+    private func stopLoop() {
+        if #available(macOS 14.0, *) { (link as? CADisplayLink)?.invalidate() }
+        link = nil
+        timer?.invalidate()
+        timer = nil
+    }
+    @available(macOS 14.0, *)
+    @objc private func onDisplayLink(_ displayLink: CADisplayLink) { advance(displayLink.targetTimestamp) }
+
+    private func advance(_ now: CFTimeInterval) {
+        let elapsed: CFTimeInterval = lastTime == 0 ? 1.0 / 60.0 : now - lastTime
+        let bounded: CFTimeInterval = min(1.0 / 20.0, max(1.0 / 240.0, elapsed))
+        let dt = CGFloat(bounded)
+        lastTime = now
+        if reduceMotion { openness.snap() } else { openness.step(dt) }
+        // Level: fast attack, slower release, measured target only.
+        let target: CGFloat = phase == 1 ? max(0, min(1, level)) : 0
+        let tau: CGFloat = target > shown ? 0.028 : 0.14
+        let blend: CGFloat = 1 - exp(-dt / tau)
+        shown += (target - shown) * blend
+        if shown < 0.002 && target == 0 { shown = 0 }
+        shiftClock += dt
+        if shiftClock >= 0.045 {
+            shiftClock = shiftClock.truncatingRemainder(dividingBy: 0.045)
+            trail.removeLast()
+            trail.insert(shown, at: 0)
+        }
+        if reduceMotion { trail = [CGFloat](repeating: shown, count: trail.count) }
+        busyClock += dt
+        labelFade = min(1, labelFade + dt / 0.16)
+        needsDisplay = true
+        let idle = openness.settled && labelFade >= 1 && shown == 0 && trail.allSatisfy { $0 == 0 }
+            && phase != 2 && phase != 1
+        if openness.target == 0 && openness.value <= 0.001 {
+            stopLoop()
+            onClosed?()
+        } else if idle {
+            stopLoop()
+        }
+    }
+
+    // MARK: drawing
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        func snap(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
+        let open = max(0, openness.value)
+        let centerX = bounds.midX
+        let height = barHeight
+        let base = hasNotch ? notchWidth : 0
+        let wing = Self.wing * open
+        let width = snap(base + wing * 2 + (hasNotch ? 0 : 24 * open))
+        guard width > 1 else { return }
+        let rect = NSRect(x: snap(centerX - width / 2), y: 0, width: width, height: height)
+        let radius = min(hasNotch ? 10 : height / 2, width / 2)
+        let shape = NSBezierPath()
+        if hasNotch {
+            // Square top flush with the bezel; rounded bottom like the hardware notch.
+            shape.move(to: NSPoint(x: rect.minX, y: rect.minY))
+            shape.line(to: NSPoint(x: rect.maxX, y: rect.minY))
+            shape.line(to: NSPoint(x: rect.maxX, y: rect.maxY - radius))
+            shape.appendArc(withCenter: NSPoint(x: rect.maxX - radius, y: rect.maxY - radius), radius: radius, startAngle: 0, endAngle: 90)
+            shape.line(to: NSPoint(x: rect.minX + radius, y: rect.maxY))
+            shape.appendArc(withCenter: NSPoint(x: rect.minX + radius, y: rect.maxY - radius), radius: radius, startAngle: 90, endAngle: 180)
+            shape.close()
+        } else {
+            shape.appendRoundedRect(rect, xRadius: radius, yRadius: radius)
+        }
+        NSColor.black.withAlphaComponent(hasNotch ? 1 : min(1, open * 1.4)).setFill()
+        shape.fill()
+
+        // Content fades in only once the shape has mostly opened.
+        let alpha = max(0, min(1, (open - 0.55) / 0.35))
+        guard alpha > 0.01 else { return }
+        context.saveGState()
+        shape.addClip()
+        let midY = height / 2
+        let leftEdge = rect.minX + (hasNotch ? 0 : 12 * open) + 14
+        let rightEdge = rect.maxX - (hasNotch ? 0 : 12 * open) - 14
+
+        // Left wing: optional mode glyph + label (cross-faded on change).
+        var textX = leftEdge
+        if phase == 1 && mode != 0 {
+            drawGlyph(mode == 2 ? "handsFree" : "hold", x: leftEdge, centerY: midY, cell: 1.5,
+                      color: NSColor(srgbRed: 0.58, green: 0.77, blue: 0.99, alpha: alpha), scale: scale)
+            textX += 19
+        }
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        func drawLabel(_ text: String, _ a: CGFloat) {
+            guard a > 0.01, !text.isEmpty else { return }
+            let ink = phase == 4 ? NSColor(srgbRed: 0.97, green: 0.44, blue: 0.44, alpha: a)
+                : NSColor(srgbRed: 0.95, green: 0.95, blue: 0.95, alpha: a)
+            let size = (text as NSString).size(withAttributes: [.font: font])
+            (text as NSString).draw(at: NSPoint(x: snap(textX), y: snap(midY - size.height / 2)),
+                                    withAttributes: [.font: font, .foregroundColor: ink])
+        }
+        drawLabel(previousLabel, alpha * (1 - labelFade))
+        drawLabel(label, alpha * labelFade)
+
+        // Right wing: live pixel wave while recording, else the state glyph.
+        if phase == 1 {
+            drawWave(rightEdge: rightEdge, centerY: midY, alpha: alpha, scale: scale)
+        } else if phase == 2 {
+            // Three cells stepping left to right: work in progress, not a fake meter.
+            let step = Int(busyClock / 0.18) % 4
+            for i in 0..<3 {
+                let lit = reduceMotion ? true : i < step
+                NSColor(srgbRed: 0.15, green: 0.39, blue: 0.92, alpha: alpha * (lit ? 1 : 0.35)).setFill()
+                NSRect(x: snap(rightEdge - 18 + CGFloat(i) * 6), y: snap(midY - 2), width: 4, height: 4).fill()
+            }
+        } else if !glyph.isEmpty {
+            let color = phase == 4 ? NSColor(srgbRed: 0.97, green: 0.44, blue: 0.44, alpha: alpha)
+                : NSColor(srgbRed: 0.58, green: 0.77, blue: 0.99, alpha: alpha)
+            drawGlyph(glyph, x: rightEdge - 18, centerY: midY, cell: 2, color: color, scale: scale)
+        }
+        context.restoreGState()
+    }
+
+    private func drawGlyph(_ name: String, x: CGFloat, centerY: CGFloat, cell: CGFloat, color: NSColor, scale: CGFloat) {
+        guard let rows = glyphRows[name] else { return }
+        color.setFill()
+        let top = ((centerY - cell * 4.5) * scale).rounded() / scale
+        let left = (x * scale).rounded() / scale
+        let size = (cell * scale).rounded() / scale
+        for (row, line) in rows.enumerated() {
+            for (column, bit) in line.enumerated() where bit == "1" {
+                NSRect(x: left + CGFloat(column) * size, y: top + CGFloat(row) * size, width: size, height: size).fill()
             }
         }
-        } else {
-            let name=phase == 7 ? "milestone" : phase == 4 ? "attention" : phase == 3 ? "complete" : phase == 2 ? "processing" : phase == 5 ? "microphone" : "mark"
-            drawStateGlyph(name,x:12,y:centerY-9,scale:scale)
+    }
+
+    private func drawWave(rightEdge: CGFloat, centerY: CGFloat, alpha: CGFloat, scale: CGFloat) {
+        let columns = trail.count * 2 + 1
+        let pixel: CGFloat = 2, pitch: CGFloat = 3
+        let maxHalf = max(1, min(4, Int((barHeight - 8) / (2 * pitch))))
+        let start = rightEdge - CGFloat(columns - 1) * pitch - pixel
+        func snap(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
+        for i in 0..<columns {
+            let distance = abs(i - columns / 2)
+            let value = distance == 0 ? shown : trail[distance - 1]
+            let taper = 0.45 + 0.55 * cos(CGFloat(distance) / CGFloat(columns / 2) * .pi / 2)
+            let half = min(maxHalf, max(0, Int((sqrt(value) * CGFloat(maxHalf) * 1.9 * taper).rounded())))
+            for y in -half...half {
+                let depth = half == 0 ? 0 : CGFloat(abs(y)) / CGFloat(half)
+                // Blue 650 ramp: quiet rows deep blue, loud tips light.
+                let rgb: (CGFloat, CGFloat, CGFloat) = half == 0 ? (0.12, 0.25, 0.62)
+                    : depth >= 1 ? (0.75, 0.86, 1.0) : depth >= 0.5 ? (0.38, 0.65, 0.98) : (0.15, 0.39, 0.92)
+                NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha).setFill()
+                NSRect(x: snap(start + CGFloat(i) * pitch), y: snap(centerY + CGFloat(y) * pitch - pixel / 2),
+                       width: pixel, height: pixel).fill()
+            }
         }
-        let text=phase == 7 ? "\(milestone.formatted()) words" : phase == 1 ? "Listening" : phase == 2 ? "Processing" : phase == 3 ? "Saved" : phase == 5 ? "Starting" : phase == 6 ? "No speech" : "Needs you"
-        (text as NSString).draw(at:NSPoint(x:phase == 1 ? 12 : 38,y:centerY-7),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white])
     }
 }
+
 private final class QuietPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
-@_cdecl("superflow_notch")
-public func updateNotch(_ phase: Int32, _ level: Float) {
-    if phase == 0 { notchView?.stop();notch?.orderOut(nil); captureScreen=nil; previousNotchPhase=0;notchGeneration &+= 1;return }
-    if [3,4,6,7].contains(phase) && phase == previousNotchPhase && notch?.isVisible == false {return}
-    if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {captureScreen=NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation,$0.frame,false) }) ?? NSScreen.main}
-    guard let screen = captureScreen else {return}
-    let changed=phase != previousNotchPhase
-    previousNotchPhase=phase
-    if changed {notchGeneration &+= 1}
+
+private func layoutNotch(on screen: NSScreen) {
     let hasNotch = screen.safeAreaInsets.top > 0
     let gap = hasNotch ? screen.frame.width - (screen.auxiliaryTopLeftArea?.width ?? 0) - (screen.auxiliaryTopRightArea?.width ?? 0) : 0
-    let width = max(phase == 7 ? 240 : 164, min(360, gap + ([3,4,6,7].contains(phase) ? 112 : 88)))
-    let height = max(32, screen.safeAreaInsets.top + ([3,4,6,7].contains(phase) ? 38 : 30))
-    let frame = NSRect(x: screen.frame.midX-width/2,y:screen.frame.maxY-height-(hasNotch ? 0 : 6),width:width,height:height)
+    let barHeight = hasNotch ? screen.safeAreaInsets.top : 30
+    let width = gap + NotchView.wing * 2 + 48
+    let frame = NSRect(x: (screen.frame.midX - width / 2).rounded(), y: screen.frame.maxY - barHeight - (hasNotch ? 0 : 4),
+                       width: width.rounded(), height: barHeight)
     if notch == nil {
-        let panel = QuietPanel(contentRect: frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-        panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=false;panel.hidesOnDeactivate=false
-        panel.level = NSWindow.Level(rawValue:NSWindow.Level.mainMenu.rawValue+3)
-        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
-        panel.ignoresMouseEvents=true
-        let view=PixelNotchView(frame:NSRect(origin:.zero,size:frame.size));view.autoresizingMask=[.width,.height]
-        let glass=NotchGlass(frame:NSRect(origin:.zero,size:frame.size));glass.addSubview(view);panel.contentView=glass;notch=panel;notchView=view
+        let panel = QuietPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.ignoresMouseEvents = true
+        let view = NotchView(frame: NSRect(origin: .zero, size: frame.size))
+        view.autoresizingMask = [.width, .height]
+        view.wantsLayer = true
+        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        view.onClosed = { notch?.orderOut(nil); captureScreen = nil }
+        panel.contentView = view
+        notch = panel
+        notchView = view
     }
-    if notch?.frame != frame {notch?.setFrame(frame,display:false)}
-    notchView?.hardwareInset=screen.safeAreaInsets.top
-    notchView?.milestone=phase == 7 ? Int(level) : 0
-    notchView?.update(phase:Int(phase),level:CGFloat(max(0,min(1,level))))
-    if notch?.isVisible != true {notch?.orderFrontRegardless()}
-    if changed && [3,4,6,7].contains(phase) {
-        let generation=notchGeneration
-        DispatchQueue.main.asyncAfter(deadline:.now() + (phase == 4 || phase == 7 ? 5.0 : 2.4)) {
-            guard generation == notchGeneration else {return};notchView?.stop();notch?.orderOut(nil);captureScreen=nil
+    if notch?.frame != frame { notch?.setFrame(frame, display: false) }
+    notchView?.hasNotch = hasNotch
+    notchView?.notchWidth = gap
+    notchView?.barHeight = barHeight
+}
+
+/// Shortcut mode from Rust: 0 none (in-app record), 1 hold, 2 hands-free.
+private var notchMode: Int32 = 0
+@_cdecl("superflow_notch_mode")
+public func updateNotchMode(_ mode: Int32) {
+    notchMode = mode
+    guard let view = notchView, view.mode != mode else { return }
+    view.mode = mode
+    view.refreshLabel()
+}
+
+@_cdecl("superflow_notch")
+public func updateNotch(_ phase: Int32, _ level: Float) {
+    if phase == 0 {
+        notchView?.phase = 0
+        notchView?.hide()
+        previousNotchPhase = 0
+        notchGeneration &+= 1
+        return
+    }
+    let terminal = [3, 4, 6, 7].contains(phase)
+    if terminal && phase == previousNotchPhase && notch?.isVisible == false { return }
+    if captureScreen == nil || (phase == 1 && previousNotchPhase != 1) {
+        captureScreen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
+    }
+    guard let screen = captureScreen else { return }
+    let changed = phase != previousNotchPhase
+    previousNotchPhase = phase
+    if changed { notchGeneration &+= 1 }
+    if notch?.isVisible != true || notch?.screen != screen { layoutNotch(on: screen) }
+    guard let view = notchView else { return }
+    view.phase = phase
+    view.mode = notchMode
+    view.milestone = phase == 7 ? Int(level) : 0
+    view.level = phase == 1 ? CGFloat(max(0, min(1, level))) : 0
+    if notch?.isVisible != true { notch?.orderFrontRegardless() }
+    view.show()
+    if changed && terminal {
+        let generation = notchGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + (phase == 4 || phase == 7 ? 5.0 : 2.4)) {
+            guard generation == notchGeneration else { return }
+            notchView?.hide()
         }
     }
 }
+
 @_cdecl("superflow_install_hotkey")
-public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) -> Void) -> Int32 {
+public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32, Double) -> Void) -> Int32 {
     guard CGPreflightListenEventAccess(), IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted else { return 0 }
-    if let hotkeyMonitor { NSEvent.removeMonitor(hotkeyMonitor) }
-    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-    hotkeyMonitor = nil; localMonitor = nil; keyHeld = false
     let handler: (NSEvent) -> Void = { event in
+        if event.keyCode == 53 && event.type == .keyDown && !event.isARepeat {
+            callback(2, 0, 0)
+            return
+        }
         guard event.keyCode == 49 else { return }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .keyDown && modifiers.contains([.control,.option]) && !event.isARepeat && !keyHeld {
-            keyHeld = true;callback(1,currentTarget())
-        } else if event.type == .keyUp && keyHeld { keyHeld=false;callback(0,0) }
+            // Report handler lateness from the EVENT timestamp (same
+            // uptime clock), not handler time, so the Rust pre-roll
+            // backtrack can size how much pre-trigger audio to attach.
+            let latencyMs = max(0,(ProcessInfo.processInfo.systemUptime - event.timestamp) * 1000)
+            keyHeld = true;callback(1,currentTarget(),latencyMs)
+        } else if event.type == .keyUp && keyHeld { keyHeld=false;callback(0,0,0) }
     }
-    hotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.keyUp],handler:handler)
-    localMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { event in
+    guard let nextHotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.keyUp],handler:handler) else { return 0 }
+    guard let nextLocalMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp],handler:{ event in
         handler(event);return event
+    }) else {
+        NSEvent.removeMonitor(nextHotkeyMonitor)
+        return 0
     }
-    return hotkeyMonitor == nil ? 0 : 1
+    if let hotkeyMonitor { NSEvent.removeMonitor(hotkeyMonitor) }
+    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    hotkeyMonitor = nextHotkeyMonitor
+    localMonitor = nextLocalMonitor
+    keyHeld = false
+    return 1
 }
 
 import AVFoundation
