@@ -30,6 +30,13 @@ pub fn atomic(path: &Path, data: &[u8]) -> R<()> {
     }
     Ok(())
 }
+#[derive(Default, Debug)]
+pub struct Overview {
+    pub dictations: i64,
+    pub words: u64,
+    pub samples: i64,
+    pub recent: Vec<(String, u64, i64)>,
+}
 pub struct Store(Mutex<Connection>, #[allow(dead_code)] fs::File);
 #[derive(Serialize)]
 pub struct Entry {
@@ -367,6 +374,39 @@ impl Store {
     pub fn recoverable(&self, id: &str) -> R<bool> {
         self.conn()?.query_row("SELECT count(*) FROM sessions WHERE id=?1 AND status IN ('interrupted','failed') AND final_text='' AND insertion_status='none'",[id],|r|r.get::<_,i64>(0)).map(|n|n==1).map_err(err)
     }
+    /// Dashboard totals from real rows only: completed, non-practice, non-empty
+    /// dictations (legacy imports included; they carry text but no audio).
+    /// `recent` lists the last `days` days for the per-day chart; the caller
+    /// buckets by its local calendar.
+    pub fn overview(&self, days: u32) -> R<Overview> {
+        let since = (chrono::Utc::now() - chrono::Duration::days(i64::from(days))).to_rfc3339();
+        let conn = self.conn()?;
+        let mut s = conn
+            .prepare("SELECT started_at,final_text,raw_text,samples FROM sessions WHERE status='complete' AND insertion_status NOT IN ('practice','no_speech') ORDER BY started_at DESC,id DESC")
+            .map_err(err)?;
+        let rows = s
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(err)?;
+        let mut out = Overview::default();
+        for row in rows {
+            let (started, final_text, raw, samples) = row.map_err(err)?;
+            let words = word_count(if final_text.is_empty() { &raw } else { &final_text });
+            out.dictations += 1;
+            out.words = out.words.saturating_add(words);
+            out.samples = out.samples.saturating_add(samples.max(0));
+            if started >= since {
+                out.recent.push((started, words, samples.max(0)));
+            }
+        }
+        Ok(out)
+    }
     pub fn stats(&self) -> R<(i64, i64)> {
         self.conn()?.query_row("SELECT count(*),coalesce(sum(samples),0) FROM sessions WHERE status='complete' AND insertion_status NOT IN ('practice','no_speech')",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)
     }
@@ -513,6 +553,55 @@ mod milestone_tests {
         drop(s);
         let s = Store::open(&p).unwrap();
         assert_eq!(s.setting("word_total_v1").unwrap().as_deref(), Some("5001"));
+        drop(s);
+        fs::remove_dir_all(p).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod overview_tests {
+    use super::*;
+    #[test]
+    fn counts_only_real_completed_dictations() {
+        let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let s = Store::open(&p).unwrap();
+        let finish = |id: &str, text: &str, samples: u64, outcome: &str| {
+            s.begin(id).unwrap();
+            s.raw(id, text, samples).unwrap();
+            s.final_text(id, text).unwrap();
+            s.finish(id, outcome).unwrap();
+        };
+        finish("a", "one two three", 16_000, "confirmed");
+        finish("b", "four five", 8_000, "saved");
+        finish("p", "practice words here", 4_000, "practice");
+        s.begin("e").unwrap();
+        s.raw("e", "um", 1_600).unwrap();
+        s.finish_empty("e").unwrap();
+        s.begin("f").unwrap();
+        s.raw("f", "lost words", 3_200).unwrap();
+        s.fail("f", "cleanup rejected").unwrap();
+        let o = s.overview(7).unwrap();
+        assert_eq!(o.dictations, 2);
+        assert_eq!(o.words, 5);
+        assert_eq!(o.samples, 24_000);
+        assert_eq!(o.recent.len(), 2);
+        assert_eq!(o.recent.iter().map(|r| r.1).sum::<u64>(), 5);
+        // Newest first, so the dashboard can read "latest" from the head.
+        assert!(o.recent[0].0 >= o.recent[1].0);
+        drop(s);
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn old_rows_count_in_totals_but_not_the_window() {
+        let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let s = Store::open(&p).unwrap();
+        s.conn()
+            .unwrap()
+            .execute("INSERT INTO sessions(id,started_at,status,raw_text,final_text,insertion_status) VALUES('old','2020-01-01T00:00:00+00:00','complete','x','Imported words here.','legacy_import')", [])
+            .unwrap();
+        let o = s.overview(7).unwrap();
+        assert_eq!((o.dictations, o.words, o.samples), (1, 3, 0));
+        assert!(o.recent.is_empty());
         drop(s);
         fs::remove_dir_all(p).unwrap();
     }

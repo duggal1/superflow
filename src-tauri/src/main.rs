@@ -18,13 +18,7 @@ unsafe extern "C" {
     fn superflow_permission_status(kind: i32) -> i32;
     fn superflow_request_permission(kind: i32, settings: i32) -> i32;
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Permissions {
-    microphone: &'static str,
-    accessibility: &'static str,
-    input_monitoring: &'static str,
-}
+use native::Permissions;
 #[derive(Serialize)]
 struct AppError {
     code: &'static str,
@@ -41,15 +35,7 @@ fn error(code: &'static str, message: &'static str) -> AppError {
 fn state(kind: i32) -> &'static str {
     #[cfg(target_os = "macos")]
     {
-        match unsafe { superflow_permission_status(kind) } {
-            0 => "notDetermined",
-            1 => "granted",
-            2 => "denied",
-            4 => "notGranted",
-            5 => "restricted",
-            6 => "inconsistent",
-            _ => "unknown",
-        }
+        native::permission_name(unsafe { superflow_permission_status(kind) })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -303,6 +289,76 @@ fn shortcut_verified(runtime: State<'_, Arc<Runtime>>) -> Result<bool, AppError>
             .map(|v| v.as_deref() == Some("true")),
     )
 }
+/// Raw 16 kHz mono WAV of a finished session, for the in-app waveform preview.
+/// Capped at ten minutes; longer sessions fall back to native `play_audio`.
+const PREVIEW_MAX_SAMPLES: u64 = 16_000 * 60 * 10;
+#[tauri::command]
+async fn session_audio(
+    app: AppHandle,
+    runtime: State<'_, Arc<Runtime>>,
+    id: String,
+) -> Result<tauri::ipc::Response, AppError> {
+    command((|| {
+        let id = uuid::Uuid::parse_str(&id).map_err(storage::err)?.to_string();
+        let row = runtime.store.get_entry(&id)?;
+        if ["recording", "processing", "inserting"].contains(&row.status.as_str()) {
+            return Err("Wait until recording ends".into());
+        }
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(storage::err)?
+            .join("sessions")
+            .join(&id);
+        let samples = audio_spool::checkpoint(&dir)?;
+        if samples == 0 {
+            return Err("No audio was saved for this dictation".into());
+        }
+        if samples > PREVIEW_MAX_SAMPLES {
+            return Err("Recording too long to preview".into());
+        }
+        native::wave_bytes(&dir, samples).map(tauri::ipc::Response::new)
+    })())
+}
+#[derive(Serialize)]
+struct Overview {
+    dictations: i64,
+    words: u64,
+    samples: i64,
+    /// `[started_at, words, samples]` for completed dictations in the window.
+    recent: Vec<(String, u64, i64)>,
+}
+#[tauri::command]
+fn overview(runtime: State<'_, Arc<Runtime>>, days: u32) -> Result<Overview, AppError> {
+    command(runtime.store.overview(days.min(31)).map(|o| Overview {
+        dictations: o.dictations,
+        words: o.words,
+        samples: o.samples,
+        recent: o.recent,
+    }))
+}
+#[tauri::command]
+fn hands_free() -> bool {
+    native::hands_free()
+}
+#[tauri::command]
+fn set_hands_free(runtime: State<'_, Arc<Runtime>>, enabled: bool) -> Result<(), AppError> {
+    command(
+        runtime
+            .store
+            .set("hands_free", if enabled { "true" } else { "false" }),
+    )?;
+    native::set_hands_free(enabled);
+    Ok(())
+}
+#[tauri::command]
+fn hotkey_state() -> &'static str {
+    native::hotkey_state()
+}
+#[tauri::command]
+async fn watch_permissions(app: AppHandle, fast: bool) -> Result<(), AppError> {
+    command(native::watch_permissions(&app, fast))
+}
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -337,7 +393,13 @@ fn main() {
             legacy_status,
             arm_shortcut,
             shortcut_verified,
-            repair_shortcut
+            repair_shortcut,
+            session_audio,
+            overview,
+            hands_free,
+            set_hands_free,
+            hotkey_state,
+            watch_permissions
         ])
         .run(tauri::generate_context!())
         .expect("Superflow runtime failed");

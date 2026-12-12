@@ -1,72 +1,342 @@
 use crate::storage::{R, err};
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::AppHandle;
+use std::{
+    ffi::CString,
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter};
 static SHORTCUT_ARMED: AtomicBool = AtomicBool::new(false);
 static SHORTCUT_DOWN: AtomicBool = AtomicBool::new(false);
+/// Cached `hands_free` setting; written by `set_hands_free`, read on every key event.
+static HANDS_FREE: AtomicBool = AtomicBool::new(false);
+static RUNTIME: OnceLock<Arc<crate::session::Runtime>> = OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static HOTKEY: Mutex<Hotkey> = Mutex::new(Hotkey::Idle);
 pub fn arm_shortcut() {
     SHORTCUT_DOWN.store(false, Ordering::Release);
     SHORTCUT_ARMED.store(true, Ordering::Release);
 }
-use std::{
-    ffi::CString,
-    sync::{Arc, OnceLock, mpsc},
-    time::Duration,
-};
-static RUNTIME: OnceLock<Arc<crate::session::Runtime>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn superflow_insert(target: i32, text: *const std::ffi::c_char) -> i32;
     fn superflow_verify_insert() -> i32;
     fn superflow_notch(phase: i32, level: f32);
+    fn superflow_notch_mode(mode: i32);
     fn superflow_feedback(data: *const u8, len: usize, volume: f32);
     fn superflow_install_hotkey(callback: extern "C" fn(i32, i32, f64)) -> i32;
+    fn superflow_watch_permissions(callback: extern "C" fn(i32, i32, i32), fast: i32) -> i32;
 }
-extern "C" fn hotkey(down: i32, target: i32, latency_ms: f64) {
-    static OWNS: AtomicBool = AtomicBool::new(false);
-    if let Some(r) = RUNTIME.get() {
-        if SHORTCUT_ARMED.load(Ordering::Acquire) {
-            if down == 1 && target == 0 {
-                SHORTCUT_DOWN.store(true, Ordering::Release);
-                return;
-            }
-            if down == 0 && SHORTCUT_DOWN.swap(false, Ordering::AcqRel) {
-                SHORTCUT_ARMED.store(false, Ordering::Release);
-                if let Err(e) = r.store.set("shortcut_verified", "true") {
-                    r.report_error(e)
-                } else {
-                    r.shortcut_verified()
-                }
-                return;
-            }
+
+// ---------------------------------------------------------------------------
+// Shortcut state machine. Pure: no clocks, no IO, so it is unit-tested below.
+//
+// Hold (default): key-down starts, key-up stops.
+// Hands-free (opt-in): a short tap followed by a second press within
+// `LATCH_WINDOW_MS` of the release latches recording; one more press stops it.
+// A lone short tap still behaves like a (very short) hold once the window
+// lapses, so hold-to-talk never changes meaning.
+// ---------------------------------------------------------------------------
+/// A press shorter than this may be the first half of a double press.
+pub const TAP_MS: u64 = 300;
+/// Second press must land within this many ms of the first release.
+pub const LATCH_WINDOW_MS: u64 = 400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hotkey {
+    Idle,
+    /// Key down, recording; `since` = key-down time (ms).
+    Holding { since: u64 },
+    /// Short tap released; still recording while waiting for a second press.
+    Pending { until: u64 },
+    /// Hands-free recording. `held` = the latching press has not been released yet.
+    Latched { held: bool },
+    /// The stopping press is still down; swallow its release.
+    Releasing,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyEvent {
+    /// `can_start`: onboarding finished and a target app is frontmost.
+    Down { now: u64, can_start: bool },
+    Up { now: u64 },
+    /// Deadline check for `Pending`; stale ticks are ignored.
+    Tick { now: u64 },
+    /// The session ended some other way (UI stop, failure, cap).
+    Ended,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Start,
+    Stop,
+    /// Call back with `Tick` after this many ms.
+    Schedule(u64),
+}
+impl Hotkey {
+    /// Mode shown in the notch and dashboard: 0 none, 1 hold, 2 hands-free.
+    pub fn mode(self) -> i32 {
+        match self {
+            Hotkey::Idle | Hotkey::Releasing => 0,
+            Hotkey::Holding { .. } | Hotkey::Pending { .. } => 1,
+            Hotkey::Latched { .. } => 2,
         }
-        let r = r.clone();
-        if down == 1 {
-            if target != 0
-                && r.store
-                    .setting("onboarding")
-                    .is_ok_and(|v| v.as_deref() == Some("true"))
-            {
-                #[cfg(target_os = "macos")]
-                unsafe {
-                    superflow_feedback(std::ptr::null(), 0, 0.)
-                }
-                match r.start_with_trigger_latency(
-                    crate::session::Purpose::External(target),
-                    latency_ms,
-                ) {
-                    Ok(()) => OWNS.store(true, Ordering::Release),
-                    Err(e) => r.report_error(e),
+    }
+    pub fn name(self) -> &'static str {
+        match self.mode() {
+            1 => "hold",
+            2 => "handsFree",
+            _ => "idle",
+        }
+    }
+    pub fn step(self, event: KeyEvent, hands_free: bool) -> (Hotkey, Option<KeyAction>) {
+        use {Hotkey::*, KeyAction::*, KeyEvent::*};
+        match (self, event) {
+            (_, Ended) => (Idle, None),
+            (Idle, Down { now, can_start: true }) => (Holding { since: now }, Some(Start)),
+            (Holding { since }, Up { now }) => {
+                if hands_free && now.saturating_sub(since) < TAP_MS {
+                    (
+                        Pending {
+                            until: now + LATCH_WINDOW_MS,
+                        },
+                        Some(Schedule(LATCH_WINDOW_MS)),
+                    )
+                } else {
+                    (Idle, Some(Stop))
                 }
             }
-        } else if OWNS.swap(false, Ordering::AcqRel) {
-            let _ = r.stop();
+            (Pending { until }, Down { now, .. }) if now <= until => {
+                (Latched { held: true }, None)
+            }
+            // Second press arrived after the window but before its tick ran.
+            (Pending { .. }, Down { .. }) => (Releasing, Some(Stop)),
+            (Pending { until }, Tick { now }) if now >= until => (Idle, Some(Stop)),
+            (Latched { held: true }, Up { .. }) => (Latched { held: false }, None),
+            (Latched { held: false }, Down { .. }) => (Releasing, Some(Stop)),
+            (Releasing, Up { .. }) => (Idle, None),
+            (state, _) => (state, None),
         }
     }
 }
+fn now_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+#[derive(Clone, Serialize)]
+struct HotkeyEvent {
+    state: &'static str,
+    down: bool,
+}
+fn emit_hotkey(state: Hotkey, down: bool) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit(
+            "hotkey",
+            HotkeyEvent {
+                state: state.name(),
+                down,
+            },
+        );
+    }
+}
+/// Apply one event; perform the resulting action. Runs on the main thread
+/// (NSEvent monitors, notch closures, tick closures all land there).
+fn drive(event: KeyEvent, target: i32, latency_ms: f64) {
+    let Some(r) = RUNTIME.get() else { return };
+    let hands_free = HANDS_FREE.load(Ordering::Acquire);
+    let (before, after, action) = {
+        let Ok(mut state) = HOTKEY.lock() else { return };
+        let before = *state;
+        let (after, action) = before.step(event, hands_free);
+        *state = after;
+        (before, after, action)
+    };
+    match action {
+        Some(KeyAction::Start) => {
+            #[cfg(target_os = "macos")]
+            unsafe {
+                superflow_feedback(std::ptr::null(), 0, 0.)
+            }
+            if let Err(e) =
+                r.start_with_trigger_latency(crate::session::Purpose::External(target), latency_ms)
+            {
+                if let Ok(mut state) = HOTKEY.lock() {
+                    *state = Hotkey::Idle
+                }
+                r.report_error(e);
+                emit_hotkey(Hotkey::Idle, false);
+                return;
+            }
+        }
+        Some(KeyAction::Stop) => {
+            let _ = r.stop();
+        }
+        Some(KeyAction::Schedule(ms)) => {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                if let Some(app) = APP.get() {
+                    let _ = app.run_on_main_thread(|| drive(KeyEvent::Tick { now: now_ms() }, 0, 0.));
+                }
+            });
+        }
+        None => {}
+    }
+    if before.mode() != after.mode() {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            superflow_notch_mode(after.mode())
+        }
+    }
+    let down = matches!(event, KeyEvent::Down { .. });
+    if before != after || matches!(event, KeyEvent::Down { .. } | KeyEvent::Up { .. }) {
+        emit_hotkey(after, down);
+    }
+}
+extern "C" fn hotkey(down: i32, target: i32, latency_ms: f64) {
+    let Some(r) = RUNTIME.get() else { return };
+    if SHORTCUT_ARMED.load(Ordering::Acquire) {
+        if down == 1 && target == 0 {
+            SHORTCUT_DOWN.store(true, Ordering::Release);
+            emit_hotkey(Hotkey::Idle, true);
+            return;
+        }
+        if down == 0 && SHORTCUT_DOWN.swap(false, Ordering::AcqRel) {
+            SHORTCUT_ARMED.store(false, Ordering::Release);
+            emit_hotkey(Hotkey::Idle, false);
+            if let Err(e) = r.store.set("shortcut_verified", "true") {
+                r.report_error(e)
+            } else {
+                r.shortcut_verified()
+            }
+            return;
+        }
+    }
+    let now = now_ms();
+    let event = if down == 1 {
+        KeyEvent::Down {
+            now,
+            can_start: target != 0
+                && r
+                    .store
+                    .setting("onboarding")
+                    .is_ok_and(|v| v.as_deref() == Some("true")),
+        }
+    } else {
+        KeyEvent::Up { now }
+    };
+    drive(event, target, latency_ms);
+}
+pub fn hands_free() -> bool {
+    HANDS_FREE.load(Ordering::Acquire)
+}
+pub fn set_hands_free(enabled: bool) {
+    HANDS_FREE.store(enabled, Ordering::Release)
+}
+/// Current shortcut mode name for the UI (`idle`, `hold`, `handsFree`).
+pub fn hotkey_state() -> &'static str {
+    HOTKEY.lock().map(|s| s.name()).unwrap_or("idle")
+}
+
+// ---------------------------------------------------------------------------
+// Permission push. Swift observes TCC/AX changes and calls back with the three
+// raw status codes; only real changes are emitted as the `permissions` event.
+// ---------------------------------------------------------------------------
+pub fn permission_name(code: i32) -> &'static str {
+    match code {
+        0 => "notDetermined",
+        1 => "granted",
+        2 => "denied",
+        4 => "notGranted",
+        5 => "restricted",
+        6 => "inconsistent",
+        _ => "unknown",
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Permissions {
+    pub microphone: &'static str,
+    pub accessibility: &'static str,
+    pub input_monitoring: &'static str,
+}
+impl Permissions {
+    pub fn from_codes(mic: i32, ax: i32, im: i32) -> Self {
+        Self {
+            microphone: permission_name(mic),
+            accessibility: permission_name(ax),
+            input_monitoring: permission_name(im),
+        }
+    }
+}
+static LAST_PERMISSIONS: Mutex<Option<Permissions>> = Mutex::new(None);
+/// Record `next`; return it only if it differs from the last emitted value.
+fn permission_change(last: &mut Option<Permissions>, next: Permissions) -> Option<Permissions> {
+    if *last == Some(next) {
+        None
+    } else {
+        *last = Some(next);
+        Some(next)
+    }
+}
+extern "C" fn permissions_changed(mic: i32, ax: i32, im: i32) {
+    let next = Permissions::from_codes(mic, ax, im);
+    let Some(changed) = LAST_PERMISSIONS
+        .lock()
+        .ok()
+        .and_then(|mut last| permission_change(&mut last, next))
+    else {
+        return;
+    };
+    if let Some(app) = APP.get() {
+        let _ = app.emit("permissions", changed);
+        // Input Monitoring granted after launch: install the shortcut now
+        // instead of waiting for a relaunch or a UI repair call.
+        if changed.input_monitoring == "granted"
+            && changed.accessibility == "granted"
+            && RUNTIME.get().is_some_and(|r| {
+                r.store
+                    .setting("onboarding")
+                    .is_ok_and(|v| v.as_deref() == Some("true"))
+            })
+        {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = refresh_hotkey(&app) {
+                    eprintln!("Shortcut refresh after permission change: {e}")
+                }
+            });
+        }
+    }
+}
+/// Start (or retune) the native permission observers. `fast` adds a 250 ms
+/// Input Monitoring/Accessibility check while a permission screen is visible.
+pub fn watch_permissions(app: &AppHandle, fast: bool) -> R<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let _ = tx.send(unsafe { superflow_watch_permissions(permissions_changed, fast as i32) });
+        })
+        .map_err(err)?;
+        if rx.recv_timeout(Duration::from_secs(3)).map_err(err)? != 1 {
+            return Err("Permission observers could not start".into());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, fast);
+    Ok(())
+}
 pub fn register(app: &AppHandle, runtime: Arc<crate::session::Runtime>) -> R<()> {
+    HANDS_FREE.store(
+        runtime
+            .store
+            .setting("hands_free")
+            .is_ok_and(|v| v.as_deref() == Some("true")),
+        Ordering::Release,
+    );
     RUNTIME
         .set(runtime)
         .map_err(|_| "Runtime already registered".to_string())?;
+    let _ = APP.set(app.clone());
     if crate::state(2) == "granted" {
         let app = app.clone();
         std::thread::spawn(move || {
@@ -74,6 +344,14 @@ pub fn register(app: &AppHandle, runtime: Arc<crate::session::Runtime>) -> R<()>
                 if let Some(r) = RUNTIME.get() {
                     r.report_error(e)
                 }
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = watch_permissions(&app, false) {
+                eprintln!("{e}")
             }
         });
     }
@@ -146,6 +424,13 @@ pub fn notch(app: &AppHandle, seq: u64, phase: i32, level: f32) {
                 LAST.store(seq, Ordering::Relaxed);
                 let previous = PHASE.swap(phase, Ordering::Relaxed);
                 unsafe { superflow_notch(phase, level) }
+                // A session that ended by any other route releases the shortcut.
+                if phase != 1
+                    && phase != 5
+                    && HOTKEY.lock().is_ok_and(|s| *s != Hotkey::Idle)
+                {
+                    drive(KeyEvent::Ended, 0, 0.)
+                }
                 if phase != previous {
                     if phase == 1 || phase == 5 {
                         unsafe { superflow_feedback(std::ptr::null(), 0, 0.) }
@@ -227,24 +512,28 @@ pub fn play(app: &AppHandle, path: &std::path::Path) -> R<()> {
         Err("Playback requires macOS".into())
     }
 }
-pub fn make_wave(dir: &std::path::Path, samples: u64, path: &std::path::Path) -> R<()> {
-    use std::io::Write;
+/// Exact bytes of a 16 kHz mono PCM16 WAV file holding `samples` samples.
+fn wave_header(samples: u64) -> R<[u8; 44]> {
     let bytes =
         u32::try_from(samples.checked_mul(2).ok_or("Audio length overflow")?).map_err(err)?;
     let total = bytes.checked_add(36).ok_or("Audio file exceeds WAV size")?;
-    let mut pcm = std::fs::File::open(dir.join("audio.asr.f32le")).map_err(err)?;
-    let tmp = path.with_extension("tmp");
-    let mut out = std::fs::File::create(&tmp).map_err(err)?;
-    out.write_all(b"RIFF")
-        .and_then(|_| out.write_all(&total.to_le_bytes()))
-        .and_then(|_| out.write_all(b"WAVEfmt "))
-        .map_err(err)?;
-    for v in [16u32, 0x00010001, 16000, 32000, 0x00100002] {
-        out.write_all(&v.to_le_bytes()).map_err(err)?;
+    let mut h = [0u8; 44];
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&total.to_le_bytes());
+    h[8..16].copy_from_slice(b"WAVEfmt ");
+    for (i, v) in [16u32, 0x00010001, 16000, 32000, 0x00100002]
+        .into_iter()
+        .enumerate()
+    {
+        h[16 + i * 4..20 + i * 4].copy_from_slice(&v.to_le_bytes());
     }
-    out.write_all(b"data")
-        .and_then(|_| out.write_all(&bytes.to_le_bytes()))
-        .map_err(err)?;
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&bytes.to_le_bytes());
+    Ok(h)
+}
+fn write_wave(dir: &std::path::Path, samples: u64, out: &mut impl std::io::Write) -> R<()> {
+    out.write_all(&wave_header(samples)?).map_err(err)?;
+    let mut pcm = std::fs::File::open(dir.join("audio.asr.f32le")).map_err(err)?;
     let mut remaining = samples;
     while remaining > 0 {
         let n = remaining.min(4096) as usize;
@@ -256,12 +545,24 @@ pub fn make_wave(dir: &std::path::Path, samples: u64, path: &std::path::Path) ->
         out.write_all(&buffer).map_err(err)?;
         remaining -= n as u64
     }
+    Ok(())
+}
+pub fn make_wave(dir: &std::path::Path, samples: u64, path: &std::path::Path) -> R<()> {
+    let tmp = path.with_extension("tmp");
+    let mut out = std::fs::File::create(&tmp).map_err(err)?;
+    write_wave(dir, samples, &mut out)?;
     out.sync_all().map_err(err)?;
     drop(out);
     std::fs::rename(tmp, path).map_err(err)?;
     Ok(())
 }
-
+/// The journaled, conditioned 16 kHz audio of a session as an in-memory WAV
+/// (for the in-app waveform preview). Only the fsynced checkpoint prefix.
+pub fn wave_bytes(dir: &std::path::Path, samples: u64) -> R<Vec<u8>> {
+    let mut out = Vec::with_capacity(44 + samples as usize * 2);
+    write_wave(dir, samples, &mut out)?;
+    Ok(out)
+}
 pub fn stop_feedback(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if let Err(e) =
@@ -271,4 +572,147 @@ pub fn stop_feedback(app: &AppHandle) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Hotkey::*;
+    use KeyAction::*;
+    use KeyEvent::*;
+    fn down(now: u64) -> KeyEvent {
+        Down {
+            now,
+            can_start: true,
+        }
+    }
+    /// Run a script of events, collecting every non-empty action.
+    fn run(events: &[KeyEvent], hands_free: bool) -> (Hotkey, Vec<KeyAction>) {
+        let mut state = Idle;
+        let mut actions = vec![];
+        for e in events {
+            let (next, action) = state.step(*e, hands_free);
+            state = next;
+            actions.extend(action);
+        }
+        (state, actions)
+    }
+    #[test]
+    fn hold_starts_on_down_and_stops_on_up() {
+        for hands_free in [false, true] {
+            let (state, actions) = run(&[down(0), Up { now: 900 }], hands_free);
+            assert_eq!(state, Idle);
+            assert_eq!(actions, vec![Start, Stop]);
+        }
+    }
+    #[test]
+    fn short_tap_without_hands_free_is_still_a_hold() {
+        let (state, actions) = run(&[down(0), Up { now: 80 }], false);
+        assert_eq!((state, actions), (Idle, vec![Start, Stop]));
+    }
+    #[test]
+    fn double_press_latches_and_single_press_stops() {
+        let (state, actions) = run(
+            &[down(0), Up { now: 120 }, down(300), Up { now: 380 }],
+            true,
+        );
+        assert_eq!(state, Latched { held: false });
+        assert_eq!(actions, vec![Start, Schedule(LATCH_WINDOW_MS)]);
+        assert_eq!(state.mode(), 2);
+        // The stale deadline tick must not stop a latched session.
+        assert_eq!(state.step(Tick { now: 520 }, true), (state, None));
+        let (state, stop) = state.step(down(5_000), true);
+        assert_eq!((state, stop), (Releasing, Some(Stop)));
+        // Releasing the stopping press does not start anything.
+        assert_eq!(state.step(Up { now: 5_100 }, true), (Idle, None));
+    }
+    #[test]
+    fn lone_tap_stops_when_the_window_lapses() {
+        let (state, actions) = run(&[down(0), Up { now: 100 }], true);
+        assert_eq!(state, Pending { until: 500 });
+        assert_eq!(state.mode(), 1);
+        assert_eq!(actions, vec![Start, Schedule(LATCH_WINDOW_MS)]);
+        // An early tick is ignored; the on-time tick stops.
+        assert_eq!(state.step(Tick { now: 499 }, true), (state, None));
+        assert_eq!(state.step(Tick { now: 500 }, true), (Idle, Some(Stop)));
+    }
+    #[test]
+    fn late_second_press_stops_instead_of_latching() {
+        let (state, actions) = run(&[down(0), Up { now: 100 }, down(650)], true);
+        assert_eq!(state, Releasing);
+        assert_eq!(actions, vec![Start, Schedule(LATCH_WINDOW_MS), Stop]);
+        assert_eq!(state.step(Up { now: 700 }, true), (Idle, None));
+    }
+    #[test]
+    fn second_press_exactly_at_window_edge_latches() {
+        let (state, _) = run(&[down(0), Up { now: 100 }, down(500)], true);
+        assert_eq!(state, Latched { held: true });
+    }
+    #[test]
+    fn long_hold_never_latches_even_in_hands_free() {
+        let (state, actions) = run(&[down(0), Up { now: TAP_MS }], true);
+        assert_eq!((state, actions), (Idle, vec![Start, Stop]));
+    }
+    #[test]
+    fn ended_session_resets_every_state() {
+        for state in [
+            Holding { since: 1 },
+            Pending { until: 9 },
+            Latched { held: false },
+            Latched { held: true },
+            Releasing,
+        ] {
+            assert_eq!(state.step(Ended, true), (Idle, None));
+        }
+        // After an external end, the next press starts a fresh hold.
+        assert_eq!(Idle.step(down(10), true), (Holding { since: 10 }, Some(Start)));
+    }
+    #[test]
+    fn press_without_target_or_onboarding_does_nothing() {
+        let blocked = Down {
+            now: 0,
+            can_start: false,
+        };
+        assert_eq!(Idle.step(blocked, true), (Idle, None));
+        assert_eq!(Idle.step(Up { now: 5 }, true), (Idle, None));
+    }
+    #[test]
+    fn repeated_down_while_holding_is_ignored() {
+        let state = Holding { since: 0 };
+        assert_eq!(state.step(down(50), true), (state, None));
+    }
+    #[test]
+    fn permission_changes_emit_once() {
+        let mut last = None;
+        let denied = Permissions::from_codes(2, 4, 0);
+        assert_eq!(permission_change(&mut last, denied), Some(denied));
+        assert_eq!(permission_change(&mut last, denied), None);
+        let granted = Permissions::from_codes(1, 1, 1);
+        assert_eq!(permission_change(&mut last, granted), Some(granted));
+        assert_eq!(granted.input_monitoring, "granted");
+        assert_eq!(denied.accessibility, "notGranted");
+        assert_eq!(Permissions::from_codes(6, 5, 3).microphone, "inconsistent");
+        assert_eq!(Permissions::from_codes(6, 5, 3).input_monitoring, "unknown");
+    }
+    #[test]
+    fn wave_bytes_match_header_and_journal() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let samples = [0.0f32, 0.5, -0.5, 1.5, -2.0];
+        let raw: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(dir.join("audio.asr.f32le"), raw).unwrap();
+        let wav = wave_bytes(&dir, 4).unwrap();
+        assert_eq!(wav.len(), 44 + 8);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()), 36 + 8);
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16000);
+        assert_eq!(&wav[36..40], b"data");
+        let pcm: Vec<i16> = wav[44..]
+            .chunks(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        // Only the requested prefix; out-of-range samples clamp.
+        assert_eq!(pcm, vec![0, 16383, -16383, 32767]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
