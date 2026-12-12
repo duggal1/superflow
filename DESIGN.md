@@ -38,7 +38,7 @@ tokens; the canvas modules hold their own palettes, listed below.
 | `--n150` | `#000000` | pressed / selected nav |
 | `--float` | `#171717` | toast, picker, hover |
 | `--cell-off` | `#161616` | unlit progress cells, step bar |
-| `--ink` | `#f2f2f2` | primary text, logos, panda |
+| `--ink` | `#f2f2f2` | primary text, logos, wink |
 | `--ink-2` | `#8c8c8c` | secondary text |
 | `--ink-3` | `#5c5c5c` | captions, unlit glyphs |
 | `--blue` | `#2563eb` | primary action, progress, selection dots |
@@ -50,7 +50,7 @@ tokens; the canvas modules hold their own palettes, listed below.
 
 Canvas palettes (not CSS tokens):
 
-- ASCII field: ground `#071334`; flow tints `#13307c #1d4ed8 #2563eb #3b82f6 #60a5fa #93c5fd`; panda tints `#c7d7fe #e8eefc #f2f2f2 #ffffff`.
+- ASCII field: ground `#071334`; flow tints `#13307c #1d4ed8 #2563eb #3b82f6 #60a5fa #93c5fd`; wink tints `#c7d7fe #e8eefc #f2f2f2 #ffffff`.
 - Download bar: unlit `#161616`, lit `#2563eb`, glint `#3b82f6`, live head `#60a5fa` / `#93c5fd`, failure `#7f1d1d`.
 - Waveforms: live meter ramp `#1d4ed8 → #93c5fd`, centre `#bfdbfe`; audio preview played `#2563eb`, unplayed `#3a3a3a`, empty `#1f1f1f`, hover column `#f2f2f2`.
 - Week chart: lit `#2563eb` (today `#3b82f6`), unlit `#1a1a1a`.
@@ -81,7 +81,7 @@ Dark only. `color-scheme: dark`; the Tauri window is fixed `theme: "Dark"`.
 - **Progress bar:** 4px pitch / 3px cell (CSS), 3 rows main bar, 1 row per-model bar; fractional leading column uses ordered 4×4 Bayer dither, so the head never blurs.
 - **Waveforms and chart:** 2px cells on a 3px pitch (CSS), centre-symmetric for audio, bottom-up for the week chart.
 - **Logos:** 24×24 one-tone bitmaps (`assets/brand/*-px.png`, `--ink` on transparent) shown at 48px with `pixelated`. Regenerate with `python3 -I .proof/design/fetch_logos.py && python3 -I .proof/design/pixelate_logos.py`; originals and previews stay in `.proof/design/logos/`.
-- **Brand mark:** `pixel-panda-on-dark.svg`, never recoloured, never on a chip. In the ASCII field it is re-sampled onto the cell grid from the same 16-unit bitmap.
+- **Brand mark:** `pixel-wink.svg`, ink on transparent, never recoloured, never on a chip. In the ASCII field it is re-sampled onto the cell grid from the same 16-unit bitmap. The app PNG and ICNS use the same mark at integer scale.
 
 ## 6. Materials
 
@@ -134,7 +134,7 @@ Nested surfaces are darker than their parent. Nothing in flow is lighter than `-
 ## 9. Screens
 
 ### Setup (6 steps)
-Left: identity panel, navy ASCII field with the pixel panda, label "On-device dictation", statement "Speak freely. Keep it here." (quiet zone keeps the field off the text). Right: `01 / 06` counter + six 4px step cells, a fixed stage, footer with status line, Back and the primary action.
+Left: identity panel, navy ASCII field with the pixel wink, label "On-device dictation", statement "Speak freely. Keep it here." (quiet zone keeps the field off the text). Right: `01 / 06` counter + six 4px step cells, a fixed stage, footer with status line, Back and the primary action.
 
 1. **Welcome** "Speak. It types." Three lines with pixel glyphs.
 2. **Permissions** Microphone, Accessibility, Input monitoring. Rows update from the native `permissions` event the moment macOS changes (Swift observers; a 250ms Input Monitoring check runs only while this step or Settings is visible, via `watch_permissions {fast}`). A 2s poll runs only while a grant is pending. Continue unlocks when all three are granted.
@@ -144,7 +144,7 @@ Left: identity panel, navy ASCII field with the pixel panda, label "On-device di
 6. **Ready** keycaps and a four-row summary (each row checked or flagged).
 
 ### Workspace
-Sidebar (216px, navy): panda + name, nav (Dashboard, History, Settings; selected = pressed black with a 4px blue cell), a quiet ASCII field, footer with state dot, keycaps and current mode. Hidden field at ≤680px.
+Sidebar (216px, navy): wink + name, nav (Dashboard, History, Settings; selected = pressed black with a 4px blue cell), a quiet ASCII field, footer with state dot, keycaps and current mode. Hidden field at ≤680px.
 
 - **Dashboard:** Today (words, dictations · audio time, all-time totals) beside a 7-day pixel chart (words per local day). Live strip: one line when idle ("Ready to dictate" + mode hint); expands to meter and partial transcript while recording. Latest dictation: text, audio preview, Copy, Show in history, outcome, words · duration. Recent: next five rows, each opens History at that entry. All values from `overview` + `history`; empty store shows zeros and "Nothing dictated yet".
 - **History:** title + "N dictations · N words", search (⌘F focuses), day groups (Today, Yesterday, weekday date) with words per day, 40 rows per page, next page loads when the end scrolls into view (Load older button as fallback), "End of history" note. Keyboard: ↑/↓/Home/End move, Enter toggles, Esc closes, ⌘C copies the focused entry. Imported rows have no audio and show no duration.

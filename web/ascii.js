@@ -1,5 +1,5 @@
 // ASCII identity field. A slow domain-warped flow rendered as a glyph ramp, with
-// the pixel panda standing in it. Glyphs are our own 5x7 bitmaps (no font
+// the pixel wink standing in it. Glyphs are our own 5x7 bitmaps (no font
 // dependency, always on the pixel grid). The backing store is one canvas pixel
 // per CSS pixel, upscaled with `image-rendering: pixelated`, so every glyph
 // pixel is an exact 2x2 block on Retina. Only cells whose glyph or tint changed
@@ -28,17 +28,26 @@ const hex = value => {
 };
 const GROUND = hex('#071334');
 const TINTS = ['#13307c', '#1d4ed8', '#2563eb', '#3b82f6', '#60a5fa', '#93c5fd'].map(hex);
-const PANDA_TINTS = ['#c7d7fe', '#e8eefc', '#f2f2f2', '#ffffff'].map(hex);
-// The brand panda (web/assets/brand/pixel-panda-on-dark.svg) on its 16-unit grid.
-const PANDA_LIGHT = [[5, 1, 6, 2], [1, 3, 4, 2], [11, 3, 4, 2], [1, 5, 2, 4], [13, 5, 2, 4], [1, 9, 14, 2],
-  [5, 11, 2, 2], [9, 11, 2, 2], [1, 13, 4, 2], [11, 13, 4, 2], [5, 6, 2, 2], [9, 6, 2, 2]];
-const PANDA_DARK = [[5, 3, 6, 2], [3, 5, 10, 4]];
-const PANDA = (() => {
-  const grid = new Uint8Array(256);
-  for (const [x, y, w, h] of PANDA_DARK) for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) grid[j * 16 + i] = 1;
-  for (const [x, y, w, h] of PANDA_LIGHT) for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) grid[j * 16 + i] = 2;
-  return grid;
-})();
+const WINK_TINTS = ['#c7d7fe', '#e8eefc', '#f2f2f2', '#ffffff'].map(hex);
+// The brand wink (web/assets/brand/pixel-wink.svg) on its 16-unit grid.
+const WINK = [
+  '0000000000000000',
+  '0000022222200000',
+  '0002222222222000',
+  '0022222222222200',
+  '0022222222222200',
+  '0222222222222220',
+  '0222112222222220',
+  '0222111222112220',
+  '0222111221111220',
+  '0222211222222220',
+  '0222222222222220',
+  '0022222222222200',
+  '0022222222222200',
+  '0002222222222000',
+  '0000022222200000',
+  '0000000000000000',
+].join('').split('').map(Number);
 
 // Value noise on an integer lattice, smoothstep-interpolated.
 function lattice(x, y) {
@@ -53,11 +62,11 @@ function noise(x, y) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-export function mountAscii(canvas, {quiet = [], panda = true, intensity = 1} = {}) {
+export function mountAscii(canvas, {quiet = [], wink = true, intensity = 1} = {}) {
   const ctx = canvas.getContext('2d', {alpha: false});
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let width = 0, height = 0, cols = 0, rows = 0, image = null, pixels = null;
-  let glyphOf = null, tintOf = null, quietOf = null, pandaOf = null;
+  let glyphOf = null, tintOf = null, quietOf = null, winkOf = null;
   let frame = 0, running = false, destroyed = false, start = performance.now(), paused = 0;
   let pointerX = -1e4, pointerY = -1e4, pointerLife = 0;
   const host = canvas.parentElement;
@@ -78,7 +87,7 @@ export function mountAscii(canvas, {quiet = [], panda = true, intensity = 1} = {
     glyphOf = new Int8Array(cols * rows).fill(-1);
     tintOf = new Int8Array(cols * rows).fill(-1);
     quietOf = new Float32Array(cols * rows).fill(1);
-    pandaOf = new Int8Array(cols * rows);
+    winkOf = new Int8Array(cols * rows);
     // Quiet zones (text over the field): elements whose boxes damp the flow.
     const origin = host.getBoundingClientRect();
     for (const element of quiet) {
@@ -98,23 +107,23 @@ export function mountAscii(canvas, {quiet = [], panda = true, intensity = 1} = {
         }
       }
     }
-    // Panda: as large as fits the upper field, centred, sampled per cell centre.
-    if (panda) {
+    // Wink: as large as fits the upper field, centred, sampled per cell centre.
+    if (wink) {
       const free = quiet.length ? Math.min(...quiet.map(e => e?.getBoundingClientRect?.().top ?? height).map(t => t - origin.top)) : height;
       const size = Math.max(0, Math.min(width * 0.72, (free - 40) * 0.82, 360));
       const left = (width - size) / 2, top = Math.max(24, (free - size) / 2 - 8);
       if (size >= 96) {
         for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
           const u = Math.floor(((x + 0.5) * CELL_W - left) / size * 16), v = Math.floor(((y + 0.5) * CELL_H - top) / size * 16);
-          if (u >= 0 && u < 16 && v >= 0 && v < 16) pandaOf[y * cols + x] = PANDA[v * 16 + u];
+          if (u >= 0 && u < 16 && v >= 0 && v < 16) winkOf[y * cols + x] = WINK[v * 16 + u];
         }
         // Halo: the flow thins out over two cells around the mark.
         for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-          if (pandaOf[y * cols + x]) continue;
+          if (winkOf[y * cols + x]) continue;
           let near = 9;
           for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
             const yy = y + j, xx = x + i;
-            if (yy >= 0 && yy < rows && xx >= 0 && xx < cols && pandaOf[yy * cols + xx] === 2) near = Math.min(near, Math.max(Math.abs(i), Math.abs(j)));
+            if (yy >= 0 && yy < rows && xx >= 0 && xx < cols && winkOf[yy * cols + xx] === 2) near = Math.min(near, Math.max(Math.abs(i), Math.abs(j)));
           }
           if (near <= 2) quietOf[y * cols + x] *= near === 1 ? 0.15 : 0.5;
         }
@@ -128,7 +137,7 @@ export function mountAscii(canvas, {quiet = [], panda = true, intensity = 1} = {
     tintOf[index] = tint;
     const x0 = (index % cols) * CELL_W, y0 = Math.floor(index / cols) * CELL_H;
     const bits = RAMP[glyph & 15];
-    const color = glyph & 16 ? PANDA_TINTS[tint] : TINTS[tint];
+    const color = glyph & 16 ? WINK_TINTS[tint] : TINTS[tint];
     for (let y = 0; y < CELL_H; y++) {
       const py = y0 + y;
       if (py >= height) break;
@@ -149,11 +158,11 @@ export function mountAscii(canvas, {quiet = [], panda = true, intensity = 1} = {
       const v = y * 0.072;
       for (let x = 0; x < cols; x++) {
         const index = y * cols + x;
-        const shape = pandaOf[index];
+        const shape = winkOf[index];
         if (shape === 1) { writeCell(index, 0, 0); continue; }
         const u = x * 0.058;
         if (shape === 2) {
-          // Panda body: dense glyphs with a slow diagonal light band passing through.
+          // Wink body: dense glyphs with a slow diagonal light band passing through.
           const band = Math.sin((x * 0.9 + y * 1.2) * 0.1 - t * 0.9) * 0.5 + 0.5;
           writeCell(index, (band > 0.9 ? 9 : 7) | 16, Math.min(3, Math.floor(band * 3.99)));
           continue;

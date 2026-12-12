@@ -1,3 +1,8 @@
+# 2026-12-12 — Superflow follow-up
+
+- Replaced both panda assets with the supplied wink, including the ASCII field, PNG and ICNS. All 11 PNG masks matched the grid. Chromium passed with simulated IPC and zero drops in four timing runs. Native UI NOT VERIFIED. Proof in `.proof/codex-pass/icon-check` and `.proof/codex-pass/shots/report.json`.
+- Rebuilding the benchmark in the existing target. The saved 40 baseline IDs match the manifest prefix. 123 rows remain.
+
 # Session 2026-12-12 (Opus 5.5 supervisor) — live log, newest first
 
 - Branch `agent/claude/elite-pass` (from dirty main @15c959e). Inherited uncommitted work committed in slices (5a08448..30b6219), whole Rust crate rustfmt'd (was dense one-liners).

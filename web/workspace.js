@@ -56,7 +56,7 @@ export function openWorkspace(callbacks) {
   field.setAttribute('aria-hidden', 'true');
   const brand = el('div', '', 'sidebar-brand');
   const logo = el('img');
-  logo.src = './assets/brand/pixel-panda-on-dark.svg';
+  logo.src = './assets/brand/pixel-wink.svg';
   logo.alt = '';
   brand.append(logo, el('span', 'Superflow', 'sidebar-name'));
   const nav = el('nav', '', 'nav');
@@ -73,7 +73,7 @@ export function openWorkspace(callbacks) {
   const main = el('section', '', 'page');
   main.id = 'page';
   root.append(sidebar, main);
-  sidebarField = mountAscii(field, {panda: false, intensity: 0.9, quiet: [nav, foot, brand]});
+  sidebarField = mountAscii(field, {wink: false, intensity: 0.9, quiet: [nav, foot, brand]});
   document.addEventListener('keydown', onKey);
   renderPage();
   workspaceHotkey();
