@@ -319,21 +319,17 @@ impl Store {
                 let raw: Option<String> = row.get(5).map_err(err)?;
                 let clean: Option<String> = row.get(6).map_err(err)?;
                 if let Some(entry) = current.as_mut() {
-                    if let Some(raw) = raw {
-                        if !raw.is_empty() {
-                            if !entry.4.is_empty() {
-                                entry.4.push('\n')
-                            }
-                            entry.4.push_str(&raw)
+                    if let Some(raw) = raw.filter(|text| !text.is_empty()) {
+                        if !entry.4.is_empty() {
+                            entry.4.push('\n')
                         }
+                        entry.4.push_str(&raw)
                     }
-                    if let Some(clean) = clean {
-                        if !clean.is_empty() {
-                            if !entry.5.is_empty() {
-                                entry.5.push('\n')
-                            }
-                            entry.5.push_str(&clean)
+                    if let Some(clean) = clean.filter(|text| !text.is_empty()) {
+                        if !entry.5.is_empty() {
+                            entry.5.push('\n')
                         }
+                        entry.5.push_str(&clean)
                     }
                 }
             }

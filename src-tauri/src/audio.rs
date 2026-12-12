@@ -16,6 +16,7 @@ const LIMIT_LOOKAHEAD: f32 = 48.; // samples at 16 kHz = 3 ms
 const LIMIT_RELEASE_TAU: f32 = 1280.; // 80 ms at 16 kHz
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "Audio diagnostics are read by the benchmark harnesses"))]
 pub struct Reading {
     pub active: bool,
     pub gain: f32,
@@ -87,6 +88,7 @@ impl HighPass {
     pub fn tick(&mut self, x: f32) -> f32 {
         self.b.tick(x)
     }
+    #[cfg(test)]
     pub fn process(&mut self, block: &mut [f32]) {
         for x in block.iter_mut() {
             *x = self.tick(*x)
@@ -115,7 +117,7 @@ impl Noise {
         self.history[self.next] = x.max(MIN_FLOOR);
         self.next = (self.next + 1) % HISTORY;
         self.len = (self.len + 1).min(HISTORY);
-        if self.len < 20 || self.next % 10 != 0 {
+        if self.len < 20 || !self.next.is_multiple_of(10) {
             return;
         }
         let mut sorted = self.history;
@@ -405,14 +407,14 @@ impl Limiter {
                 self.env[i] = (LIMIT_CEILING / a).min(1.)
             }
         }
-        let attack = (1. - (-1. / LIMIT_LOOKAHEAD).exp()) as f32;
+        let attack = 1. - (-1. / LIMIT_LOOKAHEAD).exp();
         for i in (0..n.saturating_sub(1)).rev() {
             let pulled = self.env[i + 1] + (1. - self.env[i + 1]) * attack;
             if pulled < self.env[i] {
                 self.env[i] = pulled
             }
         }
-        let release = (1. - (-1. / LIMIT_RELEASE_TAU).exp()) as f32;
+        let release = 1. - (-1. / LIMIT_RELEASE_TAU).exp();
         let mut cur = self.gain;
         for i in 0..n {
             let want = self.env[i];
@@ -632,7 +634,7 @@ mod tests {
         let r = c.process(&mut data, 48000.);
         assert!(r.clipped_total > 100, "clipped_total={}", r.clipped_total);
         assert!(c.clip_stats().too_loud());
-        assert_eq!(c.clip_stats().input_clipped, r.clipped_total as u64);
+        assert_eq!(c.clip_stats().input_clipped, r.clipped_total);
     }
     #[test]
     fn high_pass_80hz_attenuates_50hz_rumble() {

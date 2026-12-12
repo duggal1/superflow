@@ -23,18 +23,23 @@
 //!   SUPERFLOW_MODEL_DIR  default: the canonical app models dir
 //! Run: CARGO_BUILD_JOBS=1 nice -n 10 cargo test --manifest-path src-tauri/Cargo.toml \
 //!      --release --test willow_bench -- --ignored --nocapture
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/audio.rs"]
 mod audio;
 #[path = "../src/audio_publication.rs"]
 mod audio_publication;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/audio_spool.rs"]
 mod audio_spool;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/inference.rs"]
 mod inference;
 #[path = "../src/normalization.rs"]
 mod normalization;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/session_audio.rs"]
 mod session_audio;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/storage.rs"]
 mod storage;
 
@@ -80,7 +85,7 @@ fn read_wav16(path: &Path) -> Vec<f32> {
         }
         off += 8 + len + (len % 2);
     }
-    data.chunks_exact(2)
+    data.as_chunks::<2>().0.iter()
         .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
         .collect()
 }

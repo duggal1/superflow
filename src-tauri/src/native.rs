@@ -352,10 +352,10 @@ pub fn register(app: &AppHandle, runtime: Arc<crate::session::Runtime>) -> R<()>
     if crate::state(2) == "granted" {
         let app = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = refresh_hotkey(&app) {
-                if let Some(r) = RUNTIME.get() {
-                    r.report_error(e)
-                }
+            if let Err(e) = refresh_hotkey(&app)
+                && let Some(r) = RUNTIME.get()
+            {
+                r.report_error(e)
             }
         });
     }

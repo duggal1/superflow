@@ -111,7 +111,7 @@ fn speech_threshold(frames: &[f32]) -> f32 {
     // percentile IS speech level, and 3x it would classify every
     // frame inactive. 0.015 sits above conditioned room tone and
     // below conditioned speech in practice.
-    (noise * 3.0).max(0.0012).min(0.015)
+    (noise * 3.0).clamp(0.0012, 0.015)
 }
 
 /// Index (sample offset into `cand`) of the first frame of the speech

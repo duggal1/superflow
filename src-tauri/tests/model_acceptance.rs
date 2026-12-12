@@ -1,18 +1,23 @@
 //! Actual pinned production models; synthesized audio, not a microphone benchmark.
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/audio.rs"]
 mod audio;
 #[path = "../src/audio_publication.rs"]
 mod audio_publication;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/audio_spool.rs"]
 mod audio_spool;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/inference.rs"]
 mod inference;
 #[path = "../src/models.rs"]
 mod models;
 #[path = "../src/normalization.rs"]
 mod normalization;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/session_audio.rs"]
 mod session_audio;
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/storage.rs"]
 mod storage;
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool, time::Instant};
@@ -54,7 +59,7 @@ fn samples(path: &Path) -> Vec<f32> {
     assert!(format_ok);
     let data = data.expect("missing WAV payload");
     assert_eq!(data.len() % 2, 0);
-    data.chunks_exact(2)
+    data.as_chunks::<2>().0.iter()
         .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
         .collect()
 }

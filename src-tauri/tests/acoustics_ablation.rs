@@ -6,6 +6,7 @@
 //! Degradations are harness-side simulations only; they never enter the shipping path.
 //! ASR uses the exact OnlineRecognizer config + streaming pattern of inference.rs
 //! (Engine::load also needs silero/s1, absent from the model dir, so it is not used).
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/audio.rs"]
 mod audio;
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};
@@ -75,7 +76,7 @@ fn read_wav_i16(path: &Path) -> Vec<f32> {
         offset += len + (len % 2);
     }
     let data = data.expect("missing WAV payload");
-    data.chunks_exact(2)
+    data.as_chunks::<2>().0.iter()
         .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
         .collect()
 }

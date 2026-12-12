@@ -163,7 +163,7 @@ fn normalize_quantities(text: &str) -> String {
         .into_owned();
     let text = text.as_str();
     let q=Q.get_or_init(||Regex::new(&format!(r"(?i)\b({})(?:\s+to\s+({}))?\s+(frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilometers?|meters?|watts?|volts?|gigahertz|ghz|mhz)\b",pattern(),pattern())).unwrap());
-    let s = q
+    q
         .replace_all(text, |c: &regex::Captures| {
             let Some(n) = cardinal(&c[1].to_lowercase()) else {
                 return c[0].to_owned();
@@ -192,11 +192,11 @@ fn normalize_quantities(text: &str) -> String {
                 _ => format!("{n} {u}"),
             }
         })
-        .into_owned();
-    s
+        .into_owned()
 }
 fn apply_catalog(text: &str) -> R<String> {
-    static LEX: OnceLock<Result<(Regex, HashMap<String, String>), String>> = OnceLock::new();
+    type Catalog = (Regex, HashMap<String, String>);
+    static LEX: OnceLock<R<Catalog>> = OnceLock::new();
     let (re, map) = LEX
         .get_or_init(|| {
             let pairs: Vec<(String, String)> =
@@ -245,6 +245,7 @@ pub fn format(text: &str) -> String {
         .trim()
         .to_owned()
 }
+#[cfg(test)]
 pub fn inspect(input: &str, output: &str) -> R<String> {
     let output = format(output);
     if output.is_empty() {
@@ -515,7 +516,7 @@ mod s1_contract_tests {
 /// Split text into cleanup groups of at most `max_units` (per `measure`, e.g. S1
 /// tokens). Groups are balanced (k = ceil(total/max) roughly equal parts, so no
 /// tiny tail), cut at the strongest boundary in reach (sentence end > clause
-/// > space), never inside a protected literal, and never overlap or drop text:
+/// then space), never inside a protected literal, and never overlap or drop text:
 /// `groups.join(" ") == input.trim()` modulo boundary whitespace.
 pub fn cleanup_groups_by(
     input: &str,

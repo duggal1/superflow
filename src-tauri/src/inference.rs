@@ -125,10 +125,12 @@ impl Engine {
                 asr.decode(&warm)
             }
         }
-        let mut v = VadModelConfig::default();
-        v.sample_rate = 16000;
-        v.num_threads = 1;
-        v.provider = Some("cpu".into());
+        let mut v = VadModelConfig {
+            sample_rate: 16000,
+            num_threads: 1,
+            provider: Some("cpu".into()),
+            ..Default::default()
+        };
         v.silero_vad.model = p("silero.onnx");
         v.silero_vad.threshold = 0.30;
         v.silero_vad.min_silence_duration = 0.8;

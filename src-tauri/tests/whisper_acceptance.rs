@@ -17,6 +17,7 @@
 //! SUPERFLOW_WHISPER_STRICT=1 to turn the observed-after thresholds into hard asserts.
 //! Scaled voiced `say` speech is NOT true whisper (no aperiodic vocal-fold-free segments);
 //! it isolates the level/normalization failure. See reports/problem2-whisper-*.md.
+#[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/audio.rs"]
 mod audio;
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};
@@ -70,7 +71,7 @@ fn wav_samples(path: &Path) -> Vec<f32> {
     }
     assert!(ok, "no fmt chunk");
     let data = data.expect("missing data chunk");
-    data.chunks_exact(2)
+    data.as_chunks::<2>().0.iter()
         .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
         .collect()
 }
@@ -285,7 +286,7 @@ fn whisper_levels_report() {
             if !pipeline_only {
                 // Oracle: boost whole clip toward -21 dBFS speech RMS, cap +36 dB over the scaled level.
                 let ob = (level.max(-21. - 36.)).min(level);
-                let ogain = 10f64.powf(((-21.) - ob).min(36.).max(0.) / 20.);
+                let ogain = 10f64.powf(((-21.) - ob).clamp(0., 36.) / 20.);
                 let og: Vec<f32> = clip.iter().map(|x| (*x as f64 * ogain) as f32).collect();
                 oracle.add(&refv, &transcribe(&asr, &og));
             }
