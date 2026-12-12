@@ -24,7 +24,7 @@ Normal-level clips do much better: 65% disagreement after cleanup on 17 clips. N
 
 **Cleanup makes numbers worse:** 29 of 81 numbers were kept in raw text, but only 18 of 81 after cleanup. It also fails outright on long dictations.
 
-## Uncommitted code changes (unreviewed, untested, not benchmarked)
+## Code changes (committed in aa27f6d; unit tests pass, NOT benchmarked)
 
 - `src-tauri/src/inference.rs`
   - `ASR_LANGUAGE` constant (still `"auto"`).
