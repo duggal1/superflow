@@ -1,134 +1,543 @@
-use regex::{Regex,RegexBuilder};
-use std::{collections::{HashMap,BTreeMap},sync::OnceLock};
 use crate::storage::R;
-pub fn basic(raw:&str,dictionary:&[(String,String)])->R<String>{
- let protected=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
- let mut out=String::new();let mut last=0;
- let normalize=|part:&str|->R<String>{
- let mut text=part.to_owned();
- for (from,to) in dictionary {let re=Regex::new(&format!(r"(?i)\b{}\b",regex::escape(from))).map_err(crate::storage::err)?;text=re.replace_all(&text,|_:&regex::Captures|to.clone()).into_owned();}
- let text=apply_catalog(&text)?;
- Ok(normalize_quantities(&text))
- };
- for m in protected.find_iter(raw){out.push_str(&normalize(&raw[last..m.start()])?);out.push_str(m.as_str());last=m.end()}
- out.push_str(&normalize(&raw[last..])?);Ok(out.trim().to_owned())
+use regex::{Regex, RegexBuilder};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::OnceLock,
+};
+pub fn basic(raw: &str, dictionary: &[(String, String)]) -> R<String> {
+    let protected =
+        Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+")
+            .map_err(crate::storage::err)?;
+    let mut out = String::new();
+    let mut last = 0;
+    let normalize = |part: &str| -> R<String> {
+        let mut text = part.to_owned();
+        for (from, to) in dictionary {
+            let re = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(from)))
+                .map_err(crate::storage::err)?;
+            text = re
+                .replace_all(&text, |_: &regex::Captures| to.clone())
+                .into_owned();
+        }
+        let text = apply_catalog(&text)?;
+        Ok(normalize_quantities(&text))
+    };
+    for m in protected.find_iter(raw) {
+        out.push_str(&normalize(&raw[last..m.start()])?);
+        out.push_str(m.as_str());
+        last = m.end()
+    }
+    out.push_str(&normalize(&raw[last..])?);
+    Ok(out.trim().to_owned())
 }
-fn cardinal(phrase:&str)->Option<String>{
- let words=phrase.split(|c:char|c.is_whitespace()||c=='-').filter(|w|!w.is_empty()).collect::<Vec<_>>();
- let unit=|w:&str|["zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"].iter().position(|x|*x==w).map(|x|x as u64);
- let tens=|w:&str|["twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"].iter().position(|x|*x==w).map(|x|20+10*x as u64);
- let(mut total,mut current,mut previous_scale,mut kind)=(0u64,0u64,u64::MAX,0u8);
- for (i,w) in words.iter().enumerate(){
- if *w=="point"{if kind==0{return None}let mut digits=String::new();for word in &words[i+1..]{let n=if *word=="oh"{0}else{unit(word)?};if n>9{return None}digits.push(char::from(b'0'+n as u8))}return (!digits.is_empty()).then(||format!("{}.{}",total+current,digits))}
- if *w=="and"{if ![3,4].contains(&kind)||i+1==words.len(){return None}continue}
- if let Some(n)=unit(w){if kind==1||kind==5||(kind==2&&(n==0||n>=10)){return None}current+=n;kind=if n>=10{5}else{1};continue}
- if let Some(n)=tens(w){if ![0,3,4].contains(&kind){return None}current+=n;kind=2;continue}
- if *w=="hundred"{if ![1,5].contains(&kind)||current==0||current>=100{return None}current*=100;kind=3;continue}
- let scale=match *w{"thousand"=>1000,"lakh"=>100000,"million"=>1000000,"crore"=>10000000,"billion"=>1000000000,"trillion"=>1000000000000,_=>return None};
- if current==0||scale>=previous_scale{return None}total=total.checked_add(current.checked_mul(scale)?)?;current=0;kind=4;previous_scale=scale;
- }
- (kind!=0).then(||(total+current).to_string())
+fn cardinal(phrase: &str) -> Option<String> {
+    let words = phrase
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>();
+    let unit = |w: &str| {
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+        ]
+        .iter()
+        .position(|x| *x == w)
+        .map(|x| x as u64)
+    };
+    let tens = |w: &str| {
+        [
+            "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+        ]
+        .iter()
+        .position(|x| *x == w)
+        .map(|x| 20 + 10 * x as u64)
+    };
+    let (mut total, mut current, mut previous_scale, mut kind) = (0u64, 0u64, u64::MAX, 0u8);
+    for (i, w) in words.iter().enumerate() {
+        if *w == "point" {
+            if kind == 0 {
+                return None;
+            }
+            let mut digits = String::new();
+            for word in &words[i + 1..] {
+                let n = if *word == "oh" { 0 } else { unit(word)? };
+                if n > 9 {
+                    return None;
+                }
+                digits.push(char::from(b'0' + n as u8))
+            }
+            return (!digits.is_empty()).then(|| format!("{}.{}", total + current, digits));
+        }
+        if *w == "and" {
+            if ![3, 4].contains(&kind) || i + 1 == words.len() {
+                return None;
+            }
+            continue;
+        }
+        if let Some(n) = unit(w) {
+            if kind == 1 || kind == 5 || (kind == 2 && (n == 0 || n >= 10)) {
+                return None;
+            }
+            current += n;
+            kind = if n >= 10 { 5 } else { 1 };
+            continue;
+        }
+        if let Some(n) = tens(w) {
+            if ![0, 3, 4].contains(&kind) {
+                return None;
+            }
+            current += n;
+            kind = 2;
+            continue;
+        }
+        if *w == "hundred" {
+            if ![1, 5].contains(&kind) || current == 0 || current >= 100 {
+                return None;
+            }
+            current *= 100;
+            kind = 3;
+            continue;
+        }
+        let scale = match *w {
+            "thousand" => 1000,
+            "lakh" => 100000,
+            "million" => 1000000,
+            "crore" => 10000000,
+            "billion" => 1000000000,
+            "trillion" => 1000000000000,
+            _ => return None,
+        };
+        if current == 0 || scale >= previous_scale {
+            return None;
+        }
+        total = total.checked_add(current.checked_mul(scale)?)?;
+        current = 0;
+        kind = 4;
+        previous_scale = scale;
+    }
+    (kind != 0).then(|| (total + current).to_string())
 }
-fn normalize_quantities(text:&str)->String{
- static Q:OnceLock<Regex>=OnceLock::new();static V:OnceLock<Regex>=OnceLock::new();
- const N:&str=r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
- const START:&str=r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
- let pattern=||format!(r"{START}(?:[ -]+{N}){{0,18}}");
- let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({START}(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?(?: point(?: (?:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)?)\b")).unwrap());
- let text=v.replace_all(text,|c:&regex::Captures|match cardinal(&c[2].to_lowercase()){Some(n)=>format!("{}{}{n}",&c[1],if c[1].eq_ignore_ascii_case("GPT"){"-"}else{" "}),None=>c[0].to_owned()}).into_owned();
- let text=text.as_str();
- let q=Q.get_or_init(||Regex::new(&format!(r"(?i)\b({})(?:\s+to\s+({}))?\s+(frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilometers?|meters?|watts?|volts?|gigahertz|ghz|mhz)\b",pattern(),pattern())).unwrap());
- let s=q.replace_all(text,|c:&regex::Captures|{
- let Some(n)=cardinal(&c[1].to_lowercase())else{return c[0].to_owned()};
- let n=if let Some(end)=c.get(2){let Some(end)=cardinal(&end.as_str().to_lowercase())else{return c[0].to_owned()};format!("{n}–{end}")}else{n};
- let u=c[3].to_lowercase();match u.as_str(){"dollar"|"dollars"=>format!("{}{}","$",n),"euro"|"euros"=>format!("€{n}"),"rupee"|"rupees"=>format!("₹{n}"),"percent"|"per cent"=>format!("{n}%"),"fps"|"frames per second"=>format!("{n} FPS"),"gigabyte"|"gigabytes"|"gb"=>format!("{n} GB"),"megabyte"|"megabytes"|"mb"=>format!("{n} MB"),"kilobyte"|"kilobytes"|"kb"=>format!("{n} KB"),"terabyte"|"terabytes"|"tb"=>format!("{n} TB"),"ghz"|"gigahertz"=>format!("{n} GHz"),"mhz"=>format!("{n} MHz"),_=>format!("{n} {u}")}
- }).into_owned();
- s
+fn normalize_quantities(text: &str) -> String {
+    static Q: OnceLock<Regex> = OnceLock::new();
+    static V: OnceLock<Regex> = OnceLock::new();
+    const N: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
+    const START: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
+    let pattern = || format!(r"{START}(?:[ -]+{N}){{0,18}}");
+    let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({START}(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?(?: point(?: (?:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)?)\b")).unwrap());
+    let text = v
+        .replace_all(text, |c: &regex::Captures| {
+            match cardinal(&c[2].to_lowercase()) {
+                Some(n) => format!(
+                    "{}{}{n}",
+                    &c[1],
+                    if c[1].eq_ignore_ascii_case("GPT") {
+                        "-"
+                    } else {
+                        " "
+                    }
+                ),
+                None => c[0].to_owned(),
+            }
+        })
+        .into_owned();
+    let text = text.as_str();
+    let q=Q.get_or_init(||Regex::new(&format!(r"(?i)\b({})(?:\s+to\s+({}))?\s+(frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilometers?|meters?|watts?|volts?|gigahertz|ghz|mhz)\b",pattern(),pattern())).unwrap());
+    let s = q
+        .replace_all(text, |c: &regex::Captures| {
+            let Some(n) = cardinal(&c[1].to_lowercase()) else {
+                return c[0].to_owned();
+            };
+            let n = if let Some(end) = c.get(2) {
+                let Some(end) = cardinal(&end.as_str().to_lowercase()) else {
+                    return c[0].to_owned();
+                };
+                format!("{n}–{end}")
+            } else {
+                n
+            };
+            let u = c[3].to_lowercase();
+            match u.as_str() {
+                "dollar" | "dollars" => format!("{}{}", "$", n),
+                "euro" | "euros" => format!("€{n}"),
+                "rupee" | "rupees" => format!("₹{n}"),
+                "percent" | "per cent" => format!("{n}%"),
+                "fps" | "frames per second" => format!("{n} FPS"),
+                "gigabyte" | "gigabytes" | "gb" => format!("{n} GB"),
+                "megabyte" | "megabytes" | "mb" => format!("{n} MB"),
+                "kilobyte" | "kilobytes" | "kb" => format!("{n} KB"),
+                "terabyte" | "terabytes" | "tb" => format!("{n} TB"),
+                "ghz" | "gigahertz" => format!("{n} GHz"),
+                "mhz" => format!("{n} MHz"),
+                _ => format!("{n} {u}"),
+            }
+        })
+        .into_owned();
+    s
 }
-fn apply_catalog(text:&str)->R<String>{
- static LEX:OnceLock<Result<(Regex,HashMap<String,String>),String>>=OnceLock::new();
- let (re,map)=LEX.get_or_init(||{
- let pairs:Vec<(String,String)>=serde_json::from_str(include_str!("vocab.json")).map_err(crate::storage::err)?;
- let map:HashMap<String,String>=pairs.into_iter().collect();
- let mut keys=map.keys().collect::<Vec<_>>();keys.sort_by_key(|s|std::cmp::Reverse(s.len()));
- let alternatives=keys.iter().map(|s|regex::escape(s)).collect::<Vec<_>>().join("|");
- let re=RegexBuilder::new(&format!(r"\b(?:{})\b",alternatives)).case_insensitive(true).size_limit(32*1024*1024).build().map_err(crate::storage::err)?;
- Ok((re,map))
- }).as_ref().map_err(Clone::clone)?;
- let protected=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
- let replace=|s:&str|re.replace_all(s,|c:&regex::Captures|map.get(&c[0].to_lowercase()).cloned().unwrap_or_else(||c[0].to_owned())).into_owned();
- let mut out=String::new();let mut last=0;for m in protected.find_iter(text){out.push_str(&replace(&text[last..m.start()]));out.push_str(m.as_str());last=m.end()}out.push_str(&replace(&text[last..]));Ok(out)
+fn apply_catalog(text: &str) -> R<String> {
+    static LEX: OnceLock<Result<(Regex, HashMap<String, String>), String>> = OnceLock::new();
+    let (re, map) = LEX
+        .get_or_init(|| {
+            let pairs: Vec<(String, String)> =
+                serde_json::from_str(include_str!("vocab.json")).map_err(crate::storage::err)?;
+            let map: HashMap<String, String> = pairs.into_iter().collect();
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            let alternatives = keys
+                .iter()
+                .map(|s| regex::escape(s))
+                .collect::<Vec<_>>()
+                .join("|");
+            let re = RegexBuilder::new(&format!(r"\b(?:{})\b", alternatives))
+                .case_insensitive(true)
+                .size_limit(32 * 1024 * 1024)
+                .build()
+                .map_err(crate::storage::err)?;
+            Ok((re, map))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let protected =
+        Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+")
+            .map_err(crate::storage::err)?;
+    let replace = |s: &str| {
+        re.replace_all(s, |c: &regex::Captures| {
+            map.get(&c[0].to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| c[0].to_owned())
+        })
+        .into_owned()
+    };
+    let mut out = String::new();
+    let mut last = 0;
+    for m in protected.find_iter(text) {
+        out.push_str(&replace(&text[last..m.start()]));
+        out.push_str(m.as_str());
+        last = m.end()
+    }
+    out.push_str(&replace(&text[last..]));
+    Ok(out)
 }
-pub fn format(text:&str)->String{ text.replace("\r\n","\n").replace('\r',"\n").trim().to_owned() }
-pub fn inspect(input:&str,output:&str)->R<String>{
- let output=format(output);
- if output.is_empty(){return Err("S1 returned no text".into())}
- if output.contains("<|im_")||output.contains("<think>"){return Err("S1 returned template markers".into())}
- let literal=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
- let list=Regex::new(r"(?m)^\s*\d{1,3}[.)]\s+").map_err(crate::storage::err)?;
- let count=|s:&str|{let s=list.replace_all(s,"");let mut counts=BTreeMap::new();for m in literal.find_iter(&s){*counts.entry(m.as_str().to_owned()).or_insert(0usize)+=1}counts};
- if count(input)!=count(&output){return Err("Cleanup changed protected quantities, paths, code or identifiers".into())}
- let negation=Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b").map_err(crate::storage::err)?;
- if negation.find_iter(input).count()!=negation.find_iter(&output).count(){return Err("Cleanup changed negation; original retained".into())}
- let word_count=input.split_whitespace().count();
- if word_count>12&&output.split_whitespace().count()*2<word_count{return Err("Cleanup unexpectedly truncated the dictation".into())}
- let mut previous="";for line in output.lines().map(str::trim).filter(|l|!l.is_empty()){if line==previous&&line.len()>16{return Err("Cleanup repeated a line".into())}previous=line;}
- Ok(output)
+pub fn format(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned()
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn idempotent_lists(){let x="1. Next.js 16.5\n2. 120 FPS";assert_eq!(format(&format(x)),x);assert_eq!(inspect(x,x).unwrap(),x);assert!(inspect(x,"1. Next.js 16.4").is_err());}#[test]fn numbers_are_contextual(){assert_eq!(normalize_quantities("twenty five milliseconds and six gigabytes"),"25 milliseconds and 6 GB");assert_eq!(normalize_quantities("twenty to thirty milliseconds"),"20–30 milliseconds");assert_eq!(normalize_quantities("I have one thing"),"I have one thing");assert_eq!(normalize_quantities("fifteen dollars"),"$15");}
-#[test]fn literals(){let x=basic("Use next js sixteen point five and one hundred twenty fps",&[]).unwrap();assert_eq!(x,"Use Next.js 16.5 and 120 FPS");assert_eq!(basic(&x,&[]).unwrap(),x);}}
+pub fn inspect(input: &str, output: &str) -> R<String> {
+    let output = format(output);
+    if output.is_empty() {
+        return Err("S1 returned no text".into());
+    }
+    if output.contains("<|im_") || output.contains("<think>") {
+        return Err("S1 returned template markers".into());
+    }
+    let literal=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+\b|\d+(?:\.\d+)*").map_err(crate::storage::err)?;
+    let list = Regex::new(r"(?m)^\s*\d{1,3}[.)]\s+").map_err(crate::storage::err)?;
+    let count = |s: &str| {
+        let s = list.replace_all(s, "");
+        let mut counts = BTreeMap::new();
+        for m in literal.find_iter(&s) {
+            *counts.entry(m.as_str().to_owned()).or_insert(0usize) += 1
+        }
+        counts
+    };
+    if count(input) != count(&output) {
+        return Err("Cleanup changed protected quantities, paths, code or identifiers".into());
+    }
+    let negation = Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b")
+        .map_err(crate::storage::err)?;
+    if negation.find_iter(input).count() != negation.find_iter(&output).count() {
+        return Err("Cleanup changed negation; original retained".into());
+    }
+    let word_count = input.split_whitespace().count();
+    if word_count > 12 && output.split_whitespace().count() * 2 < word_count {
+        return Err("Cleanup unexpectedly truncated the dictation".into());
+    }
+    let mut previous = "";
+    for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line == previous && line.len() > 16 {
+            return Err("Cleanup repeated a line".into());
+        }
+        previous = line;
+    }
+    Ok(output)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idempotent_lists() {
+        let x = "1. Next.js 16.5\n2. 120 FPS";
+        assert_eq!(format(&format(x)), x);
+        assert_eq!(inspect(x, x).unwrap(), x);
+        assert!(inspect(x, "1. Next.js 16.4").is_err());
+    }
+    #[test]
+    fn numbers_are_contextual() {
+        assert_eq!(
+            normalize_quantities("twenty five milliseconds and six gigabytes"),
+            "25 milliseconds and 6 GB"
+        );
+        assert_eq!(
+            normalize_quantities("twenty to thirty milliseconds"),
+            "20–30 milliseconds"
+        );
+        assert_eq!(normalize_quantities("I have one thing"), "I have one thing");
+        assert_eq!(normalize_quantities("fifteen dollars"), "$15");
+    }
+    #[test]
+    fn literals() {
+        let x = basic(
+            "Use next js sixteen point five and one hundred twenty fps",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(x, "Use Next.js 16.5 and 120 FPS");
+        assert_eq!(basic(&x, &[]).unwrap(), x);
+    }
+}
 
-pub fn cleanup_groups(input:&str)->R<Vec<&str>>{
- // Prefer complete paragraph/sentence boundaries. Reject indivisible oversized text
- // instead of cutting a protected literal or sending overlapping words to the model.
- const MAX_BYTES:usize=1800;const MAX_GROUPS:usize=48;
- if input.is_empty(){return Err("No text to clean".into())}
- let mut groups=Vec::new();let mut remaining=input.trim();
- while remaining.len()>MAX_BYTES{
-  let mut end=MAX_BYTES;while !remaining.is_char_boundary(end){end-=1}
-  let prefix=&remaining[..end];
-  let protected=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
-  let safe=|cut:usize|!protected.find_iter(remaining).any(|m|m.start()<cut&&cut<m.end());
-  let cut=prefix.rmatch_indices(". ").map(|(i,_)|i+2).find(|i|safe(*i))
-   .or_else(||prefix.char_indices().rev().find(|(i,c)|c.is_whitespace()&&*i>0&&safe(*i)).map(|(i,_)|i))
-   .ok_or("Long dictation has no safe cleanup boundary")?;
-  let (head,tail)=remaining.split_at(cut);groups.push(head.trim());remaining=tail.trim_start();
-  if groups.len()>=MAX_GROUPS{return Err("Dictation exceeds cleanup group limit".into())}
- }
- if !remaining.is_empty(){groups.push(remaining)}
- Ok(groups)
+pub fn cleanup_groups(input: &str) -> R<Vec<&str>> {
+    // Prefer complete paragraph/sentence boundaries. Reject indivisible oversized text
+    // instead of cutting a protected literal or sending overlapping words to the model.
+    const MAX_BYTES: usize = 1800;
+    const MAX_GROUPS: usize = 48;
+    if input.is_empty() {
+        return Err("No text to clean".into());
+    }
+    let mut groups = Vec::new();
+    let mut remaining = input.trim();
+    while remaining.len() > MAX_BYTES {
+        let mut end = MAX_BYTES;
+        while !remaining.is_char_boundary(end) {
+            end -= 1
+        }
+        let prefix = &remaining[..end];
+        let protected =
+            Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+")
+                .map_err(crate::storage::err)?;
+        let safe = |cut: usize| {
+            !protected
+                .find_iter(remaining)
+                .any(|m| m.start() < cut && cut < m.end())
+        };
+        let cut = prefix
+            .rmatch_indices(". ")
+            .map(|(i, _)| i + 2)
+            .find(|i| safe(*i))
+            .or_else(|| {
+                prefix
+                    .char_indices()
+                    .rev()
+                    .find(|(i, c)| c.is_whitespace() && *i > 0 && safe(*i))
+                    .map(|(i, _)| i)
+            })
+            .ok_or("Long dictation has no safe cleanup boundary")?;
+        let (head, tail) = remaining.split_at(cut);
+        groups.push(head.trim());
+        remaining = tail.trim_start();
+        if groups.len() >= MAX_GROUPS {
+            return Err("Dictation exceeds cleanup group limit".into());
+        }
+    }
+    if !remaining.is_empty() {
+        groups.push(remaining)
+    }
+    Ok(groups)
 }
-#[cfg(test)]mod group_tests{use super::*;#[test]fn nonoverlapping_groups(){let sentence="This is a complete sentence with words. ";let s=sentence.repeat(170);let groups=cleanup_groups(&s).unwrap();assert!(groups.len()>1);assert_eq!(groups.join(" "),s.trim());assert!(cleanup_groups(&"x".repeat(2300)).is_err());}}
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    #[test]
+    fn nonoverlapping_groups() {
+        let sentence = "This is a complete sentence with words. ";
+        let s = sentence.repeat(170);
+        let groups = cleanup_groups(&s).unwrap();
+        assert!(groups.len() > 1);
+        assert_eq!(groups.join(" "), s.trim());
+        assert!(cleanup_groups(&"x".repeat(2300)).is_err());
+    }
+}
 
-#[cfg(test)]mod integrity_tests{use super::*;#[test]fn rejects_changed_code_paths_and_negation(){assert!(inspect("Do not run `rm -i` in /tmp/test","Run `rm -i` in /tmp/test").is_err());assert!(inspect("Use `foo()`","Use `bar()`").is_err());assert!(inspect("Open /tmp/a","Open /tmp/b").is_err());assert_eq!(inspect("Don't deploy","Do not deploy.").unwrap(),"Do not deploy.");}}
+#[cfg(test)]
+mod integrity_tests {
+    use super::*;
+    #[test]
+    fn rejects_changed_code_paths_and_negation() {
+        assert!(
+            inspect(
+                "Do not run `rm -i` in /tmp/test",
+                "Run `rm -i` in /tmp/test"
+            )
+            .is_err()
+        );
+        assert!(inspect("Use `foo()`", "Use `bar()`").is_err());
+        assert!(inspect("Open /tmp/a", "Open /tmp/b").is_err());
+        assert_eq!(
+            inspect("Don't deploy", "Do not deploy.").unwrap(),
+            "Do not deploy."
+        );
+    }
+}
 
-pub fn filler_only(text:&str)->bool{
- let mut words=text.split(|c:char|!c.is_alphabetic()).filter(|w|!w.is_empty()).peekable();
- words.peek().is_some()&&words.all(|w|matches!(w.to_ascii_lowercase().as_str(),"um"|"uh"|"erm"|"er"|"hmm"|"ah"|"mm"))&&!text.chars().any(|c|c.is_numeric())
+pub fn filler_only(text: &str) -> bool {
+    let mut words = text
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .peekable();
+    words.peek().is_some()
+        && words.all(|w| {
+            matches!(
+                w.to_ascii_lowercase().as_str(),
+                "um" | "uh" | "erm" | "er" | "hmm" | "ah" | "mm"
+            )
+        })
+        && !text.chars().any(|c| c.is_numeric())
 }
-pub fn inspect_s1(input:&str,output:&str)->R<String>{
- let output=format(output);
- if output.is_empty(){return if filler_only(input){Ok(output)}else{Err("S1-mini returned empty text for substantive speech".into())}}
- if output.contains("<|im_")||output.contains("<think>")||output.contains("</think>"){return Err("S1-mini returned control tokens".into())}
- let literals=Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+").map_err(crate::storage::err)?;
- let collect=|s:&str|{let mut map=BTreeMap::new();for m in literals.find_iter(s){*map.entry(m.as_str().to_owned()).or_insert(0usize)+=1}map};
- if collect(input)!=collect(&output){return Err("S1-mini changed protected code, URL or path".into())}
- let numbers=Regex::new(r"\b\d+(?:[.,]\d+)*\b").map_err(crate::storage::err)?;
- let correction=Regex::new(r"(?i)\b\d+(?:[.,]\d+)*\s*[,;]?\s*(?:no\s+sorry|no\s+wait|sorry|actually)\s*[,;]?\s*(\d+(?:[.,]\d+)*)\b").map_err(crate::storage::err)?;
- let corrected=correction.replace_all(input,"$1");
- let count=|s:&str|{let mut map=BTreeMap::new();for m in numbers.find_iter(s){*map.entry(m.as_str().replace(',',"")).or_insert(0usize)+=1}map};
- let actual=count(&output);
- if count(&corrected).iter().any(|(n,v)|actual.get(n).copied().unwrap_or(0)<*v){return Err("S1-mini removed a protected numeric value".into())}
- let retract=Regex::new(r"(?i)\bno\s+(?:sorry|wait)\b").map_err(crate::storage::err)?;
- let neg=Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b").map_err(crate::storage::err)?;
- if neg.find_iter(&retract.replace_all(input,"")).count()!=neg.find_iter(&output).count(){return Err("S1-mini changed negation; original retained".into())}
- let words=input.split_whitespace().count();
- if words>12&&output.split_whitespace().count()*2<words{return Err("S1-mini unexpectedly truncated the dictation".into())}
- Ok(output)
+pub fn inspect_s1(input: &str, output: &str) -> R<String> {
+    let output = format(output);
+    if output.is_empty() {
+        return if filler_only(input) {
+            Ok(output)
+        } else {
+            Err("S1-mini returned empty text for substantive speech".into())
+        };
+    }
+    if output.contains("<|im_") || output.contains("<think>") || output.contains("</think>") {
+        return Err("S1-mini returned control tokens".into());
+    }
+    let literals =
+        Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+")
+            .map_err(crate::storage::err)?;
+    let collect = |s: &str| {
+        let mut map = BTreeMap::new();
+        for m in literals.find_iter(s) {
+            *map.entry(m.as_str().to_owned()).or_insert(0usize) += 1
+        }
+        map
+    };
+    if collect(input) != collect(&output) {
+        return Err("S1-mini changed protected code, URL or path".into());
+    }
+    let numbers = Regex::new(r"\b\d+(?:[.,]\d+)*\b").map_err(crate::storage::err)?;
+    let correction=Regex::new(r"(?i)\b\d+(?:[.,]\d+)*\s*[,;]?\s*(?:no\s+sorry|no\s+wait|sorry|actually)\s*[,;]?\s*(\d+(?:[.,]\d+)*)\b").map_err(crate::storage::err)?;
+    let corrected = correction.replace_all(input, "$1");
+    let count = |s: &str| {
+        let mut map = BTreeMap::new();
+        for m in numbers.find_iter(s) {
+            *map.entry(m.as_str().replace(',', "")).or_insert(0usize) += 1
+        }
+        map
+    };
+    let actual = count(&output);
+    if count(&corrected)
+        .iter()
+        .any(|(n, v)| actual.get(n).copied().unwrap_or(0) < *v)
+    {
+        return Err("S1-mini removed a protected numeric value".into());
+    }
+    let retract = Regex::new(r"(?i)\bno\s+(?:sorry|wait)\b").map_err(crate::storage::err)?;
+    let neg = Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b")
+        .map_err(crate::storage::err)?;
+    if neg.find_iter(&retract.replace_all(input, "")).count() != neg.find_iter(&output).count() {
+        return Err("S1-mini changed negation; original retained".into());
+    }
+    let words = input.split_whitespace().count();
+    if words > 12 && output.split_whitespace().count() * 2 < words {
+        return Err("S1-mini unexpectedly truncated the dictation".into());
+    }
+    if words > 12 && output.split_whitespace().count() > words * 2 {
+        return Err("S1-mini unexpectedly expanded the dictation".into());
+    }
+    // Greedy repetition loops can stay inside every bound above while saying
+    // almost nothing new (measured on real dictation at dup-4gram 0.65-0.99):
+    // reject when repeated 4-grams dominate a substantive output.
+    let ws: Vec<String> = output
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    if ws.len() >= 20 {
+        let mut grams: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+        for g in ws.windows(4) {
+            *grams.entry(g.to_vec()).or_insert(0) += 1
+        }
+        let total = ws.len() - 3;
+        let dup: usize = grams.values().map(|c| c.saturating_sub(1)).sum();
+        if total > 0 && dup * 100 > total * 35 {
+            return Err("S1-mini repeated itself; original retained".into());
+        }
+    }
+    Ok(output)
 }
-#[cfg(test)]mod s1_contract_tests{
- use super::*;
- #[test]fn filler_is_not_an_error(){assert_eq!(inspect_s1("um uh","").unwrap(),"");assert!(inspect_s1("send the report","").is_err());}
- #[test]fn spoken_numbers_and_corrections(){assert_eq!(inspect_s1("the answer is forty two no sorry forty three","The answer is 43.").unwrap(),"The answer is 43.");assert!(inspect_s1("the answer is 42","The answer is 43.").is_err());assert!(inspect_s1("do not run it","Run it.").is_err());assert_eq!(inspect_s1("use 42 no sorry 43","Use 43.").unwrap(),"Use 43.");}
- #[test]fn immutable_paths(){assert!(inspect_s1("Open /tmp/a","Open /tmp/b").is_err());}
+#[cfg(test)]
+mod s1_contract_tests {
+    use super::*;
+    #[test]
+    fn filler_is_not_an_error() {
+        assert_eq!(inspect_s1("um uh", "").unwrap(), "");
+        assert!(inspect_s1("send the report", "").is_err());
+    }
+    #[test]
+    fn spoken_numbers_and_corrections() {
+        assert_eq!(
+            inspect_s1(
+                "the answer is forty two no sorry forty three",
+                "The answer is 43."
+            )
+            .unwrap(),
+            "The answer is 43."
+        );
+        assert!(inspect_s1("the answer is 42", "The answer is 43.").is_err());
+        assert!(inspect_s1("do not run it", "Run it.").is_err());
+        assert_eq!(
+            inspect_s1("use 42 no sorry 43", "Use 43.").unwrap(),
+            "Use 43."
+        );
+    }
+    #[test]
+    fn immutable_paths() {
+        assert!(inspect_s1("Open /tmp/a", "Open /tmp/b").is_err());
+    }
+    #[test]
+    fn expansion_loop_rejected() {
+        let input =
+            "please send the quarterly report to the finance team before the meeting starts today";
+        assert!(inspect_s1(input,"Please send the quarterly report to the finance team before the meeting starts today. Please send the quarterly report to the finance team before the meeting starts today. Please send the quarterly report to the finance team before the meeting starts today.").is_err());
+        assert!(inspect_s1(input,"Please send the quarterly report to the finance team before today's meeting starts.").is_ok());
+    }
+    #[test]
+    fn repetition_loop_rejected_within_expansion_limit() {
+        // Degenerate greedy loops can stay inside the 2x expansion bound (measured
+        // on real dictation: repeated segments, dup-4gram ratio 0.65-0.99) and
+        // previously passed every guard. A legit repeated short phrase must not.
+        let input = "please remind me to call the finance team about the quarterly budget review meeting tomorrow morning at nine";
+        let seg = "please remind me to call";
+        let output = (0..5).map(|_| seg).collect::<Vec<_>>().join(" ");
+        assert!(inspect_s1(input, &output).is_err());
+        let legit = "Please remember that I will call you tomorrow morning and after lunch I will call you tomorrow afternoon before the meeting ends.";
+        assert!(inspect_s1(legit, legit).is_ok());
+    }
 }
