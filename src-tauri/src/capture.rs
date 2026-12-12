@@ -38,6 +38,7 @@ const BLOCK: usize = 1024;
 const FIRST_PUBLICATION_SAMPLES: u64 = 1280;
 const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(150);
 const MAX_RECORDING: Duration = Duration::from_secs(30 * 60);
+const IDLE_WAIT: Duration = Duration::from_millis(10);
 const JOURNAL_FAILED: &str = "Audio journal write failed; captured prefix retained";
 
 type StartedCb = Box<dyn FnOnce() + Send>;
@@ -246,6 +247,9 @@ fn open_stream() -> Option<Opened> {
     let overrun = Arc::new(AtomicBool::new(false));
     let source_error = Arc::new(AtomicBool::new(false));
     let queue = ring.clone();
+    // The tap thread parks when the ring is empty; the callback wakes it, so
+    // idle capture costs one wakeup per hardware buffer instead of a 4 ms poll.
+    let waker = thread::current();
     let lost = overrun.clone();
     let bad = source_error.clone();
     fn push<T: Copy>(
@@ -253,6 +257,7 @@ fn open_stream() -> Option<Opened> {
         channels: usize,
         queue: &ArrayQueue<f32>,
         lost: &AtomicBool,
+        waker: &thread::Thread,
         convert: impl Fn(T) -> f32,
     ) {
         for frame in data.chunks_exact(channels) {
@@ -261,13 +266,15 @@ fn open_stream() -> Option<Opened> {
                 lost.store(true, Ordering::Relaxed);
             }
         }
+        // Lock-free (atomic swap, futex-style wake only if parked).
+        waker.unpark();
     }
     let config = cfg.config();
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => device
             .build_input_stream(
                 &config,
-                move |data: &[f32], _| push(data, channels, &queue, &lost, |x| x),
+                move |data: &[f32], _| push(data, channels, &queue, &lost, &waker, |x| x),
                 move |_| bad.store(true, Ordering::Release),
                 None,
             )
@@ -275,7 +282,9 @@ fn open_stream() -> Option<Opened> {
         cpal::SampleFormat::I16 => device
             .build_input_stream(
                 &config,
-                move |data: &[i16], _| push(data, channels, &queue, &lost, |x| x as f32 / 32768.),
+                move |data: &[i16], _| {
+                    push(data, channels, &queue, &lost, &waker, |x| x as f32 / 32768.)
+                },
                 move |_| bad.store(true, Ordering::Release),
                 None,
             )
@@ -284,7 +293,7 @@ fn open_stream() -> Option<Opened> {
             .build_input_stream(
                 &config,
                 move |data: &[u16], _| {
-                    push(data, channels, &queue, &lost, |x| {
+                    push(data, channels, &queue, &lost, &waker, |x| {
                         (x as f32 - 32768.) / 32768.
                     })
                 },
@@ -541,7 +550,9 @@ fn tap_loop(shared: Arc<Shared>) {
                 continue 'run;
             }
             if block.is_empty() {
-                thread::sleep(Duration::from_millis(4));
+                // Woken by the input callback; the timeout keeps stop,
+                // post-roll and checkpoint deadlines serviced on silence.
+                thread::park_timeout(IDLE_WAIT);
             }
         }
         // Stream died or was torn down: drop it and reopen.
