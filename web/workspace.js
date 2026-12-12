@@ -349,7 +349,7 @@ function syncLive() {
   if (mode) {
     const latched = S.hotkey === 'handsFree' && active();
     mode.replaceChildren(pixelIcon(latched || (S.handsFree && !active()) ? 'handsFree' : 'hold'),
-      document.createTextNode(active() ? (latched ? 'Hands-free · press ⌃ ⌥ Space to stop' : S.hotkey === 'hold' ? 'Hold · release to stop' : 'Recording here') : S.handsFree ? 'Hold ⌃ ⌥ Space · double-press for hands-free' : 'Hold ⌃ ⌥ Space to talk'));
+      document.createTextNode(active() ? (latched ? 'Hands-free · ⌃ ⌥ Space to stop · Esc to cancel' : S.hotkey === 'hold' ? 'Hold · release to stop' : 'Recording here') : S.handsFree ? 'Hold ⌃ ⌥ Space · double-press for hands-free' : 'Hold ⌃ ⌥ Space to talk'));
     mode.dataset.live = String(active());
   }
   const rec = $('record-button');
@@ -373,6 +373,7 @@ function renderHistory(main) {
   const input = el('input');
   input.type = 'search';
   input.id = 'history-search';
+  input.maxLength = 256;
   input.placeholder = 'Search transcripts';
   input.setAttribute('aria-label', 'Search transcripts');
   input.value = historyQuery;
@@ -385,7 +386,15 @@ function renderHistory(main) {
   count.setAttribute('aria-live', 'polite');
   bar.append(glyph, input, clear, count);
   let timer = 0;
-  input.addEventListener('input', () => { clear.hidden = !input.value; clearTimeout(timer); timer = setTimeout(() => setQuery(input.value), 160); });
+  const encoder = new TextEncoder();
+  const queryBytes = new Uint8Array(256);
+  input.addEventListener('input', () => {
+    const {read} = encoder.encodeInto(input.value, queryBytes);
+    if (read < input.value.length) input.value = input.value.slice(0, read);
+    clear.hidden = !input.value;
+    clearTimeout(timer);
+    timer = setTimeout(() => setQuery(input.value), 160);
+  });
   input.addEventListener('keydown', event => {
     if (event.key === 'Escape' && input.value) { event.preventDefault(); input.value = ''; setQuery(''); }
     if (event.key === 'ArrowDown' || event.key === 'Enter') { event.preventDefault(); document.querySelector('.history-row')?.focus(); }
@@ -406,7 +415,7 @@ function setQuery(value) {
   const clear = document.querySelector('.search-clear');
   if (clear) clear.hidden = !value;
   if (value === historyQuery) return;
-  historyQuery = value.slice(0, 256);
+  historyQuery = value;
   expandedId = null;
   focusId = null;
   void loadHistory(true);
@@ -766,7 +775,8 @@ export function workspaceSnapshot(old, s) {
   syncLive();
   syncSidebar();
   syncEngine();
-  if (old.phase !== s.phase && ['complete', 'failed'].includes(s.phase)) {
+  const cancelled = s.phase === 'idle' && ['starting', 'recording'].includes(old.phase);
+  if (cancelled || (old.phase !== s.phase && ['complete', 'failed'].includes(s.phase))) {
     overview = null;
     if (page === 'Dashboard') void loadDashboard();
     if (page === 'History') { call('overview', {days: 8}).then(o => { overview = o; }).catch(() => {}); void loadHistory(true); }

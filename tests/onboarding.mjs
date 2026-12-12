@@ -422,11 +422,21 @@ try {
 
   // Hands-free latched session shows its mode.
   await page.evaluate(() => { const T = window.__test; T.emit('hotkey', {state: 'handsFree', down: false}); T.update({phase: 'recording', level: .2, partial: 'Remind me to', insertion: ''}); T.speak(true); });
-  await page.getByText('Hands-free · press ⌃ ⌥ Space to stop').waitFor();
+  await page.getByText('Hands-free · ⌃ ⌥ Space to stop · Esc to cancel').waitFor();
   assert.match(await page.locator('.sidebar-state').innerText(), /hands-free/);
   await page.waitForTimeout(600);
   await shot(page, '18-dashboard-hands-free');
   await page.evaluate(() => { const T = window.__test; T.speak(false); T.emit('hotkey', {state: 'idle', down: false}); T.update({phase: 'complete', level: 0, partial: '', final_text: 'Remind me to water the plants.', insertion: 'confirmed'}); });
+
+  await page.evaluate(() => {
+    const T = window.__test;
+    T.emit('hotkey', {state: 'handsFree', down: false});
+    T.update({phase: 'recording', partial: 'Discard me'});
+    T.emit('hotkey', {state: 'idle', down: false});
+    T.update({phase: 'idle', partial: '', level: 0});
+  });
+  assert.equal(await page.locator('#live-text').textContent(), '');
+  assert.equal(await page.locator('#live-card').getAttribute('data-live'), 'false');
 
   // History.
   await page.getByRole('button', {name: 'History', exact: true}).click();
@@ -452,6 +462,9 @@ try {
   await shot(page, '21-history-search');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.querySelectorAll('.history-row').length === 40);
+  await page.fill('#history-search', 'अ'.repeat(100));
+  await page.waitForTimeout(300);
+  assert.equal(await page.inputValue('#history-search'), 'अ'.repeat(85), 'history queries fit 256 UTF-8 bytes');
   await page.fill('#history-search', 'zzzz-nothing');
   await page.getByText('Nothing matches').waitFor();
   await shot(page, '22-history-no-match');
