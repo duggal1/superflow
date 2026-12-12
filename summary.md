@@ -1,3 +1,7 @@
+# December 12 wrap-up
+
+Stopped broader replay at the user's request. No overall result, language remains auto. Daily scratch WAVs removed. Cohere and live app UI NOT VERIFIED. Native CI failed on Swift inference in the notch. Split the frame interval and blend into typed values without changing timing. See `.proof/codex-pass/{ci,final}`.
+
 # 2026-12-12 — Superflow follow-up
 
 - Esc cancels latched sessions. Dashboard hints at Esc. History search respects the 256-byte UTF-8 limit. Passed 80 bin and 50 portable tests, Chromium with mocked IPC, and strict all-target Clippy. Native behavior NOT VERIFIED. See `.proof/codex-pass/{unit-after,core,final-browser.log,strict}`.

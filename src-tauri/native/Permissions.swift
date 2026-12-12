@@ -387,13 +387,16 @@ private final class NotchView: NSView {
     @objc private func onDisplayLink(_ displayLink: CADisplayLink) { advance(displayLink.targetTimestamp) }
 
     private func advance(_ now: CFTimeInterval) {
-        let dt = CGFloat(lastTime == 0 ? 1.0 / 60.0 : min(1.0 / 20.0, max(1.0 / 240.0, now - lastTime)))
+        let elapsed: CFTimeInterval = lastTime == 0 ? 1.0 / 60.0 : now - lastTime
+        let bounded: CFTimeInterval = min(1.0 / 20.0, max(1.0 / 240.0, elapsed))
+        let dt = CGFloat(bounded)
         lastTime = now
         if reduceMotion { openness.snap() } else { openness.step(dt) }
         // Level: fast attack, slower release, measured target only.
-        let target = phase == 1 ? max(0, min(1, level)) : 0
+        let target: CGFloat = phase == 1 ? max(0, min(1, level)) : 0
         let tau: CGFloat = target > shown ? 0.028 : 0.14
-        shown += (target - shown) * (1 - exp(-dt / tau))
+        let blend: CGFloat = 1 - exp(-dt / tau)
+        shown += (target - shown) * blend
         if shown < 0.002 && target == 0 { shown = 0 }
         shiftClock += dt
         if shiftClock >= 0.045 {
