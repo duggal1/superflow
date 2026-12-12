@@ -42,6 +42,8 @@ impl Spool {
             clip: crate::audio::ClipStats::default(),
         })
     }
+    /// Source + conditioned in one call (tests and replay harnesses).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn append(
         &mut self,
         source: &[f32],
@@ -95,7 +97,7 @@ impl Spool {
             if self
                 .last_full_sync
                 .get()
-                .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(5))
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))
             {
                 for file in [&self.raw, &self.pcm] {
                     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
@@ -105,27 +107,8 @@ impl Spool {
                 self.last_full_sync.set(Some(std::time::Instant::now()));
             }
         }
-        let mut checkpoint = serde_json::json!({"samples":self.samples,"source_bytes":self.raw.metadata().map_err(err)?.len(),"rate":16000});
-        // Additive level/clip accounting for the "too loud" hint; existing readers
-        // index only samples/source_bytes/rate and ignore these fields.
-        if self.clip.input_samples > 0 {
-            if let Some(o) = checkpoint.as_object_mut() {
-                o.insert(
-                    "clipped_samples".into(),
-                    serde_json::json!(self.clip.input_clipped),
-                );
-                o.insert(
-                    "input_samples".into(),
-                    serde_json::json!(self.clip.input_samples),
-                );
-                o.insert("input_peak".into(), serde_json::json!(self.clip.input_peak));
-                o.insert(
-                    "output_peak".into(),
-                    serde_json::json!(self.clip.output_peak),
-                );
-                o.insert("too_loud".into(), serde_json::json!(self.clip.too_loud()));
-            }
-        }
+        let source_bytes = self.raw.metadata().map_err(err)?.len();
+        let checkpoint = checkpoint_json(self.samples, source_bytes, &self.clip);
         crate::storage::atomic(
             &dir.join("audio.checkpoint.json"),
             &serde_json::to_vec(&checkpoint).map_err(err)?,
@@ -136,12 +119,32 @@ impl Spool {
         self.clip = clip
     }
 }
+/// The checkpoint record. Clip/level fields are additive (for the "too loud"
+/// hint); readers index only `samples`, `source_bytes` and `rate`.
+fn checkpoint_json(
+    samples: u64,
+    source_bytes: u64,
+    clip: &crate::audio::ClipStats,
+) -> serde_json::Value {
+    let mut v =
+        serde_json::json!({"samples": samples, "source_bytes": source_bytes, "rate": 16000});
+    if clip.input_samples > 0 {
+        v["clipped_samples"] = clip.input_clipped.into();
+        v["input_samples"] = clip.input_samples.into();
+        v["input_peak"] = serde_json::json!(clip.input_peak);
+        v["output_peak"] = serde_json::json!(clip.output_peak);
+        v["too_loud"] = clip.too_loud().into();
+    }
+    v
+}
 pub fn read_samples(file: &mut File, n: usize) -> Result<Vec<f32>, String> {
     let mut bytes = vec![0; n.checked_mul(4).ok_or("Audio read overflow")?];
     file.read_exact(&mut bytes).map_err(err)?;
     Ok(bytes
-        .chunks_exact(4)
-        .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| f32::from_le_bytes(*v))
         .collect())
 }
 pub fn checkpoint(dir: &Path) -> Result<u64, String> {
@@ -216,15 +219,6 @@ pub fn raw_prefix(dir: &Path) -> Result<u64, String> {
         end = next;
     }
     Ok(end)
-}
-pub fn checkpoint_source_bytes(dir: &Path) -> Result<u64, String> {
-    checkpoint(dir)?;
-    let v: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("audio.checkpoint.json")).map_err(err)?)
-            .map_err(err)?;
-    v["source_bytes"]
-        .as_u64()
-        .ok_or("Invalid source checkpoint".into())
 }
 pub struct RawReader {
     file: File,
@@ -330,7 +324,10 @@ pub fn reconstruct(dir: &Path) -> Result<u64, String> {
     drop(output);
     std::fs::rename(&tmp, dir.join("audio.asr.f32le")).map_err(err)?;
     let clip = pipeline.clip_stats();
-    crate::storage::atomic(&dir.join("audio.checkpoint.json"),&serde_json::to_vec(&serde_json::json!({"samples":samples,"source_bytes":end,"rate":16000,"clipped_samples":clip.input_clipped,"input_samples":clip.input_samples,"input_peak":clip.input_peak,"output_peak":clip.output_peak,"too_loud":clip.too_loud()})).map_err(err)?)?;
+    crate::storage::atomic(
+        &dir.join("audio.checkpoint.json"),
+        &serde_json::to_vec(&checkpoint_json(samples, end, &clip)).map_err(err)?,
+    )?;
     Ok(samples)
 }
 #[cfg(test)]

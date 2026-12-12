@@ -1,9 +1,26 @@
 use crate::{
     capture,
-    inference::Engine,
+    inference::Engine as Inference,
     models, normalization,
     storage::{Entry, R, Store, err},
 };
+
+/// Level events to the UI/notch are throttled to ~33 Hz.
+const LEVEL_INTERVAL: Duration = Duration::from_millis(30);
+/// Download progress events are throttled to 10 Hz.
+const DOWNLOAD_INTERVAL: Duration = Duration::from_millis(100);
+
+/// One structured timing line on stderr, e.g. for latency measurement.
+fn log_event(event: &str, session_id: &str, elapsed: Duration) {
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "event": event,
+            "session_id": session_id,
+            "elapsed_ms": elapsed.as_secs_f64() * 1000.,
+        })
+    );
+}
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -16,11 +33,85 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
+
+/// Where the current (or last) dictation is. Serialized as the lowercase
+/// name the frontend already switches on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Idle,
+    Starting,
+    Recording,
+    Processing,
+    Normalizing,
+    Inserting,
+    Complete,
+    Failed,
+}
+
+/// Whether the local models are usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Missing,
+    Preparing,
+    Ready,
+    Failed,
+}
+
+impl Phase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Idle => "idle",
+            Phase::Starting => "starting",
+            Phase::Recording => "recording",
+            Phase::Processing => "processing",
+            Phase::Normalizing => "normalizing",
+            Phase::Inserting => "inserting",
+            Phase::Complete => "complete",
+            Phase::Failed => "failed",
+        }
+    }
+}
+impl Engine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Missing => "missing",
+            Engine::Preparing => "preparing",
+            Engine::Ready => "ready",
+            Engine::Failed => "failed",
+        }
+    }
+}
+// Lets callers keep comparing against the wire names (`phase == "recording"`).
+impl PartialEq<&str> for Phase {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+impl PartialEq<&str> for Engine {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+/// Notch display phase understood by `Permissions.swift` (`superflow_notch`).
+pub mod notch_phase {
+    pub const IDLE: i32 = 0;
+    pub const RECORDING: i32 = 1;
+    pub const PROCESSING: i32 = 2;
+    pub const SAVED: i32 = 3;
+    pub const NEEDS_YOU: i32 = 4;
+    pub const STARTING: i32 = 5;
+    pub const NO_SPEECH: i32 = 6;
+    pub const MILESTONE: i32 = 7;
+}
+
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub seq: u64,
-    pub phase: String,
-    pub engine: String,
+    pub phase: Phase,
+    pub engine: Engine,
     pub error: String,
     pub id: Option<String>,
     pub partial: String,
@@ -37,8 +128,8 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             seq: 0,
-            phase: "idle".into(),
-            engine: "missing".into(),
+            phase: Phase::Idle,
+            engine: Engine::Missing,
             error: String::new(),
             id: None,
             partial: String::new(),
@@ -53,6 +144,45 @@ impl Default for Snapshot {
         }
     }
 }
+impl Snapshot {
+    /// Map runtime state to the notch phase and its numeric argument
+    /// (RMS level while recording, word milestone for `MILESTONE`).
+    pub fn notch(&self) -> (i32, f32) {
+        use notch_phase::*;
+        let phase = match self.phase {
+            Phase::Starting => STARTING,
+            Phase::Recording => RECORDING,
+            Phase::Processing | Phase::Normalizing | Phase::Inserting => PROCESSING,
+            Phase::Complete => match self.insertion.as_str() {
+                "no_speech" => NO_SPEECH,
+                "blocked" | "failed_before_delivery" | "posted_unverified" => NEEDS_YOU,
+                _ if self.milestone.is_some() => MILESTONE,
+                _ => SAVED,
+            },
+            Phase::Failed => NEEDS_YOU,
+            Phase::Idle => IDLE,
+        };
+        let level = if phase == MILESTONE {
+            self.milestone.unwrap_or(0) as f32
+        } else {
+            self.level
+        };
+        (phase, level)
+    }
+    /// Reset per-session fields at the start of a new session.
+    fn begin_session(&mut self, id: String, phase: Phase) {
+        self.id = Some(id);
+        self.phase = phase;
+        self.partial.clear();
+        self.final_text.clear();
+        self.error.clear();
+        self.insertion.clear();
+        self.level = 0.;
+        self.speech = false;
+        self.milestone = None;
+    }
+}
+
 struct Active {
     stop: Arc<AtomicBool>,
 }
@@ -122,14 +252,10 @@ impl Runtime {
             // A rejected global shortcut is an actionable failure even without a session.
             // Never replace the phase or identity of an active recording.
             if i.active.is_none() {
-                i.snapshot.phase = "failed".into();
+                let message = std::mem::take(&mut i.snapshot.error);
+                i.snapshot.begin_session(String::new(), Phase::Failed);
                 i.snapshot.id = None;
-                i.snapshot.partial.clear();
-                i.snapshot.final_text.clear();
-                i.snapshot.insertion.clear();
-                i.snapshot.milestone = None;
-                i.snapshot.level = 0.;
-                i.snapshot.speech = false;
+                i.snapshot.error = message;
             }
         })
     }
@@ -139,31 +265,7 @@ impl Runtime {
     fn publish(&self, i: &mut Inner) {
         i.snapshot.seq = i.snapshot.seq.saturating_add(1);
         let v = i.snapshot.clone();
-        let phase = match v.phase.as_str() {
-            "starting" => 5,
-            "recording" => 1,
-            "processing" | "normalizing" | "inserting" => 2,
-            "complete" => {
-                if v.insertion == "no_speech" {
-                    6
-                } else if ["blocked", "failed_before_delivery", "posted_unverified"]
-                    .contains(&v.insertion.as_str())
-                {
-                    4
-                } else if v.milestone.is_some() {
-                    7
-                } else {
-                    3
-                }
-            }
-            "failed" => 4,
-            _ => 0,
-        };
-        let level = if phase == 7 {
-            v.milestone.unwrap_or(0) as f32
-        } else {
-            v.level
-        };
+        let (phase, level) = v.notch();
         crate::native::notch(&self.app, v.seq, phase, level);
         if let Err(e) = self.app.emit("runtime", v) {
             eprintln!("Runtime event delivery: {e}")
@@ -176,27 +278,30 @@ impl Runtime {
         }
     }
     fn update_session(&self, id: &str, f: impl FnOnce(&mut Inner)) {
-        if let Ok(mut i) = self.inner.lock() {
-            if i.snapshot.id.as_deref() == Some(id) && i.active.is_some() {
-                f(&mut i);
-                self.publish(&mut i)
-            }
+        if let Ok(mut i) = self.inner.lock()
+            && i.snapshot.id.as_deref() == Some(id)
+            && i.active.is_some()
+        {
+            f(&mut i);
+            self.publish(&mut i)
         }
     }
     pub fn prepare(&self, install: bool) -> R<()> {
         let mut i = self.inner.lock().map_err(err)?;
-        if i.snapshot.engine == "ready" || i.snapshot.engine == "preparing" {
+        if matches!(i.snapshot.engine, Engine::Ready | Engine::Preparing) {
             return Ok(());
         }
         if i.active.is_some() {
             return Err("Stop the current recording first".into());
         }
-        i.snapshot.engine = "preparing".into();
+        i.snapshot.engine = Engine::Preparing;
         i.snapshot.error.clear();
         i.snapshot.bytes = 0;
         i.snapshot.total = 0;
         if self.tx.try_send(Job::Prepare { install }).is_err() {
-            i.snapshot.engine = "failed".into();
+            i.snapshot.engine = Engine::Failed;
+            i.snapshot.error = "Inference worker unavailable".into();
+            self.publish(&mut i);
             return Err("Inference worker unavailable".into());
         }
         self.publish(&mut i);
@@ -229,13 +334,10 @@ impl Runtime {
         if i.active.is_some() && self.tap.phase() != 2 {
             return Err("A dictation is already active".into());
         }
-        if i.snapshot.engine != "ready" {
-            return Err(if i.snapshot.engine == "preparing" {
-                "Local models are preparing; wait until ready"
-            } else {
-                "Install the local models first"
-            }
-            .into());
+        match i.snapshot.engine {
+            Engine::Ready => {}
+            Engine::Preparing => return Err("Local models are preparing; wait until ready".into()),
+            Engine::Missing | Engine::Failed => return Err("Install the local models first".into()),
         }
         if crate::state(0) != "granted" {
             return Err("Grant microphone access first".into());
@@ -254,33 +356,48 @@ impl Runtime {
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let (published, reader) = crate::audio_publication::channel();
         i.active = Some(Active { stop: stop.clone() });
-        i.snapshot.id = Some(id.clone());
-        i.snapshot.phase = "starting".into();
-        i.snapshot.partial.clear();
-        i.snapshot.final_text.clear();
-        i.snapshot.error.clear();
-        i.snapshot.insertion.clear();
-        i.snapshot.level = 0.;
-        i.snapshot.speech = false;
-        i.snapshot.milestone = None;
+        i.snapshot.begin_session(id.clone(), Phase::Starting);
         let capture_started = Instant::now();
         let worker_s = self.clone();
         let worker_l = self.clone();
         let capture_id = id.clone();
         let start_id = id.clone();
-        let mut last = Instant::now() - Duration::from_millis(33);
+        let mut last = Instant::now() - LEVEL_INTERVAL;
         // The pre-roll tap owns the stream: it attaches backtrack audio
         // captured before this trigger, then journals live audio and the
         // post-roll hang, and reports through result_tx when finished.
-        let begin_result = (|| {
-            self.ensure_tap(true)?;
-            self.tap.begin(&dir,published,stop.clone(),done.clone(),result_tx,matches!(purpose,Purpose::External(_)),lateness_ms,
-    move||{eprintln!("{}",serde_json::json!({"event":"capture_first_sample","session_id":start_id,"elapsed_ms":capture_started.elapsed().as_secs_f64()*1000.}));worker_s.update_session(&start_id,|i|{if i.snapshot.phase=="starting"{i.snapshot.phase="recording".into()}})},
-    move |level:f32,_:u64|{if last.elapsed()>=Duration::from_millis(30){last=Instant::now();worker_l.update_session(&capture_id,|i|{if i.snapshot.phase=="recording"{i.snapshot.level=level}})}})
-        })();
+        let on_first_sample = move || {
+            log_event("capture_first_sample", &start_id, capture_started.elapsed());
+            worker_s.update_session(&start_id, |i| {
+                if i.snapshot.phase == Phase::Starting {
+                    i.snapshot.phase = Phase::Recording
+                }
+            })
+        };
+        let on_level = move |level: f32, _samples: u64| {
+            if last.elapsed() >= LEVEL_INTERVAL {
+                last = Instant::now();
+                worker_l.update_session(&capture_id, |i| {
+                    if i.snapshot.phase == Phase::Recording {
+                        i.snapshot.level = level
+                    }
+                })
+            }
+        };
+        let session = capture::Begin {
+            publication: published,
+            stop: stop.clone(),
+            done: done.clone(),
+            result: result_tx,
+            external: matches!(purpose, Purpose::External(_)),
+            lateness_ms,
+        };
+        let begin_result = self
+            .ensure_tap(true)
+            .and_then(|()| self.tap.begin(&dir, session, on_first_sample, on_level));
         if let Err(e) = begin_result {
             i.active = None;
-            i.snapshot.phase = "failed".into();
+            i.snapshot.phase = Phase::Failed;
             i.snapshot.error = e.clone();
             self.store.fail(&id, &e)?;
             self.publish(&mut i);
@@ -301,7 +418,8 @@ impl Runtime {
             if let Some(a) = i.active.as_ref() {
                 a.stop.store(true, Ordering::Release)
             }
-            i.snapshot.phase = "failed".into();
+            i.snapshot.phase = Phase::Failed;
+            i.snapshot.error = "Inference worker unavailable".into();
             self.store.fail(&id, "Inference worker unavailable")?;
             // The tap observes the stop flag, drains and finishes the journal
             // on its own thread; there is no per-session thread left to join.
@@ -314,12 +432,12 @@ impl Runtime {
     }
     pub fn stop(&self) -> R<()> {
         let mut i = self.inner.lock().map_err(err)?;
-        if !["starting", "recording"].contains(&i.snapshot.phase.as_str()) {
+        if !matches!(i.snapshot.phase, Phase::Starting | Phase::Recording) {
             return Err("No active recording".into());
         }
         let a = i.active.as_ref().ok_or("No active recording")?;
         a.stop.store(true, Ordering::Release);
-        i.snapshot.phase = "processing".into();
+        i.snapshot.phase = Phase::Processing;
         i.snapshot.level = 0.;
         self.publish(&mut i);
         Ok(())
@@ -332,66 +450,11 @@ impl Runtime {
         })
     }
     fn work(&self, rx: mpsc::Receiver<Job>) {
-        let mut engine: Option<Engine> = None;
-        let root = self.root.join("models");
-        // The old database lives outside the new application support directory.
-        #[cfg(target_os = "macos")]
-        if let Some(home) = std::env::var_os("HOME") {
-            let legacy = std::path::PathBuf::from(home)
-                .join("Library/Application Support/Superflow/Superflow.sqlite");
-            if legacy.is_file()
-                && self
-                    .store
-                    .setting("legacy_import")
-                    .is_ok_and(|v| v.as_deref() != Some("complete"))
-            {
-                if let Err(e) = self.store.import_legacy(&legacy) {
-                    let _ = self.store.set("legacy_import", "failed");
-                    eprintln!("Legacy import failed: {e}")
-                }
-            }
-        }
+        let mut engine: Option<Inference> = None;
+        self.import_legacy_once();
         while let Ok(job) = rx.recv() {
             match job {
-                Job::Prepare { install } => {
-                    let mut last = Instant::now() - Duration::from_millis(120);
-                    let result = (|| {
-                        if install {
-                            models::install(&root, |bytes, total, label| {
-                                if bytes == total || last.elapsed() >= Duration::from_millis(100) {
-                                    last = Instant::now();
-                                    self.update(|i| {
-                                        i.snapshot.bytes = bytes;
-                                        i.snapshot.total = total;
-                                        i.snapshot.model = label.into()
-                                    })
-                                }
-                            })?
-                        } else if !models::installed(&root) {
-                            return Ok(None);
-                        }
-                        let engine = Engine::load(&root)?;
-                        normalization::basic("warm up", &[])?;
-                        Ok(Some(engine))
-                    })();
-                    match result {
-                        Ok(e) => {
-                            engine = e;
-                            if engine.is_some() {
-                                let _ = self.ensure_tap(false);
-                            }
-                            self.update(|i| {
-                                i.snapshot.engine =
-                                    if engine.is_some() { "ready" } else { "missing" }.into();
-                                i.snapshot.error.clear()
-                            })
-                        }
-                        Err(e) => self.update(|i| {
-                            i.snapshot.engine = "failed".into();
-                            i.snapshot.error = e
-                        }),
-                    }
-                }
+                Job::Prepare { install } => self.run_prepare(&mut engine, install),
                 Job::Record {
                     id,
                     dir,
@@ -401,117 +464,228 @@ impl Runtime {
                     purpose,
                 } => {
                     let mut capture_result = capture_result;
-                    let result = (|| -> R<String> {
-                        let e = engine.as_ref().ok_or("Models did not initialize")?;
-                        let raw_from_history = if matches!(purpose, Purpose::Recovery) {
-                            let row = self.store.get_entry(&id)?;
-                            if row.raw_text.is_empty() {
-                                crate::audio_spool::reconstruct(&dir)?;
-                                None
-                            } else {
-                                Some((row.raw_text, row.samples.max(0) as u64))
-                            }
-                        } else {
-                            None
-                        };
-                        let recognize_started = Instant::now();
-                        let mut first_partial = true;
-                        let recognition=match raw_from_history{Some(value)=>Ok(value),None=>e.recognize(&dir,&done,publication.as_ref(),|partial,speech|{if first_partial&&!partial.trim().is_empty(){first_partial=false;eprintln!("{}",serde_json::json!({"event":"asr_first_partial","session_id":id,"elapsed_ms":recognize_started.elapsed().as_secs_f64()*1000.}));}self.update_session(&id,|i|{i.snapshot.partial=partial;i.snapshot.speech=speech})})};
-                        if recognition.is_err() {
-                            self.stop_capture(&id)
-                        }
-                        let capture_status = if let Some(receiver) = capture_result.take() {
-                            receiver.recv().map_err(err)?
-                        } else {
-                            Ok(0)
-                        };
-                        let (raw, samples) = match recognition {
-                            Ok(value) => value,
-                            Err(e) => {
-                                capture_status?;
-                                return Err(e);
-                            }
-                        };
-                        self.store.raw(&id, &raw, samples)?;
-                        capture_status?;
-                        self.update_session(&id, |i| {
-                            i.snapshot.phase = "normalizing".into();
-                            i.snapshot.partial = raw.clone()
-                        });
-                        // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
-                        let cleanup_start = Instant::now();
-                        let clean = if raw.trim().is_empty() {
-                            String::new()
-                        } else {
-                            e.cleanup(&raw)?
-                        };
-                        eprintln!(
-                            "{}",
-                            serde_json::json!({"event":"s1_cleanup","session_id":id,"elapsed_ms":cleanup_start.elapsed().as_secs_f64()*1000.})
-                        );
-                        if clean.trim().is_empty() {
-                            if !raw.trim().is_empty() && !normalization::filler_only(&raw) {
-                                return Err("S1-mini returned empty text for substantive speech; original retained".into());
-                            }
-                            self.store.finish_empty(&id)?;
-                            self.update_session(&id, |i| i.snapshot.insertion = "no_speech".into());
-                            return Ok(String::new());
-                        }
-                        let final_text = normalization::format(&normalization::basic(
-                            &clean,
-                            &self.store.dictionary()?,
-                        )?);
-                        self.store.final_text(&id, &final_text)?;
-                        self.update_session(&id, |i| {
-                            i.snapshot.phase = "inserting".into();
-                            i.snapshot.final_text = final_text.clone()
-                        });
-                        let outcome = match purpose {
-                            Purpose::Practice => "practice".to_owned(),
-                            Purpose::Local => "saved".to_owned(),
-                            Purpose::Recovery => "recovered".to_owned(),
-                            Purpose::External(target) => {
-                                self.store.posting(&id)?;
-                                crate::native::insert(&self.app, target, &final_text)?
-                            }
-                        };
-                        let milestone = self.store.finish(&id, &outcome)?;
-                        if matches!(purpose, Purpose::Practice) {
-                            self.store.set("practice_passed", "true")?;
-                        }
-                        self.update_session(&id, |i| {
-                            i.snapshot.insertion = outcome;
-                            i.snapshot.milestone = milestone
-                        });
-                        Ok(final_text)
-                    })();
-                    if let Err(ref msg) = result {
-                        self.stop_capture(&id);
-                        if let Some(receiver) = capture_result.take() {
-                            let _ = receiver.recv();
-                        }
-                        if let Err(e) = self.store.fail(&id, msg) {
-                            eprintln!("Could not persist failed session {id}: {e}")
-                        }
-                    }
-                    self.update_session(&id, |i| {
-                        i.active = None;
-                        i.snapshot.level = 0.;
-                        i.snapshot.speech = false;
-                        match result {
-                            Ok(t) => {
-                                i.snapshot.phase = "complete".into();
-                                i.snapshot.final_text = t
-                            }
-                            Err(e) => {
-                                i.snapshot.phase = "failed".into();
-                                i.snapshot.error = e
-                            }
-                        }
-                    });
+                    let result = match engine.as_ref() {
+                        Some(e) => self.run_record(
+                            e,
+                            &id,
+                            &dir,
+                            &done,
+                            &mut capture_result,
+                            publication.as_ref(),
+                            purpose,
+                        ),
+                        None => Err("Models did not initialize".into()),
+                    };
+                    self.finish_record(&id, result, capture_result);
                 }
             }
         }
+    }
+    /// The old Superflow 2 database lives outside this app's support
+    /// directory; import it read-only once.
+    fn import_legacy_once(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            let legacy =
+                PathBuf::from(home).join("Library/Application Support/Superflow/Superflow.sqlite");
+            let pending = self
+                .store
+                .setting("legacy_import")
+                .is_ok_and(|v| v.as_deref() != Some("complete"));
+            if legacy.is_file()
+                && pending
+                && let Err(e) = self.store.import_legacy(&legacy)
+            {
+                if let Err(write) = self.store.set("legacy_import", "failed") {
+                    eprintln!("Legacy import status: {write}")
+                }
+                eprintln!("Legacy import failed: {e}")
+            }
+        }
+    }
+    fn run_prepare(&self, engine: &mut Option<Inference>, install: bool) {
+        let root = self.root.join("models");
+        let mut last = Instant::now() - DOWNLOAD_INTERVAL;
+        let result = (|| -> R<Option<Inference>> {
+            if install {
+                models::install(&root, |bytes, total, label| {
+                    if bytes == total || last.elapsed() >= DOWNLOAD_INTERVAL {
+                        last = Instant::now();
+                        self.update(|i| {
+                            i.snapshot.bytes = bytes;
+                            i.snapshot.total = total;
+                            i.snapshot.model = label.into()
+                        })
+                    }
+                })?
+            } else if !models::installed(&root) {
+                return Ok(None);
+            }
+            let loaded = Inference::load(&root)?;
+            normalization::basic("warm up", &[])?;
+            Ok(Some(loaded))
+        })();
+        match result {
+            Ok(loaded) => {
+                *engine = loaded;
+                if engine.is_some()
+                    && let Err(e) = self.ensure_tap(false)
+                {
+                    eprintln!("Pre-roll tap: {e}")
+                }
+                let state = if engine.is_some() {
+                    Engine::Ready
+                } else {
+                    Engine::Missing
+                };
+                self.update(|i| {
+                    i.snapshot.engine = state;
+                    i.snapshot.error.clear()
+                })
+            }
+            Err(e) => self.update(|i| {
+                i.snapshot.engine = Engine::Failed;
+                i.snapshot.error = e
+            }),
+        }
+    }
+    /// Recognize, clean up, normalize and deliver one session. Returns the
+    /// final text (empty for no speech).
+    #[allow(clippy::too_many_arguments)]
+    fn run_record(
+        &self,
+        e: &Inference,
+        id: &str,
+        dir: &std::path::Path,
+        done: &AtomicBool,
+        capture_result: &mut Option<mpsc::Receiver<R<u64>>>,
+        publication: Option<&crate::audio_publication::Reader>,
+        purpose: Purpose,
+    ) -> R<String> {
+        let raw_from_history = if matches!(purpose, Purpose::Recovery) {
+            let row = self.store.get_entry(id)?;
+            if row.raw_text.is_empty() {
+                crate::audio_spool::reconstruct(dir)?;
+                None
+            } else {
+                Some((row.raw_text, row.samples.max(0) as u64))
+            }
+        } else {
+            None
+        };
+        let recognize_started = Instant::now();
+        let mut first_partial = true;
+        let recognition = match raw_from_history {
+            Some(value) => Ok(value),
+            None => e.recognize(dir, done, publication, |partial, speech| {
+                if first_partial && !partial.trim().is_empty() {
+                    first_partial = false;
+                    log_event("asr_first_partial", id, recognize_started.elapsed());
+                }
+                self.update_session(id, |i| {
+                    i.snapshot.partial = partial;
+                    i.snapshot.speech = speech
+                })
+            }),
+        };
+        if recognition.is_err() {
+            self.stop_capture(id)
+        }
+        let capture_status = match capture_result.take() {
+            Some(receiver) => receiver.recv().map_err(err)?,
+            None => Ok(0),
+        };
+        let (raw, samples) = match recognition {
+            Ok(value) => value,
+            Err(e) => {
+                capture_status?;
+                return Err(e);
+            }
+        };
+        self.store.raw(id, &raw, samples)?;
+        capture_status?;
+        self.update_session(id, |i| {
+            i.snapshot.phase = Phase::Normalizing;
+            i.snapshot.partial = raw.clone()
+        });
+        // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
+        let cleanup_start = Instant::now();
+        let clean = if raw.trim().is_empty() {
+            String::new()
+        } else {
+            e.cleanup(&raw)?
+        };
+        log_event("s1_cleanup", id, cleanup_start.elapsed());
+        if clean.trim().is_empty() {
+            if !raw.trim().is_empty() && !normalization::filler_only(&raw) {
+                return Err(
+                    "S1-mini returned empty text for substantive speech; original retained".into(),
+                );
+            }
+            self.store.finish_empty(id)?;
+            self.update_session(id, |i| i.snapshot.insertion = "no_speech".into());
+            return Ok(String::new());
+        }
+        let final_text =
+            normalization::format(&normalization::basic(&clean, &self.store.dictionary()?)?);
+        self.store.final_text(id, &final_text)?;
+        self.update_session(id, |i| {
+            i.snapshot.phase = Phase::Inserting;
+            i.snapshot.final_text = final_text.clone()
+        });
+        let outcome = match purpose {
+            Purpose::Practice => "practice".to_owned(),
+            Purpose::Local => "saved".to_owned(),
+            Purpose::Recovery => "recovered".to_owned(),
+            Purpose::External(target) => {
+                self.store.posting(id)?;
+                crate::native::insert(&self.app, target, &final_text)?
+            }
+        };
+        let milestone = self.store.finish(id, &outcome)?;
+        if matches!(purpose, Purpose::Practice) {
+            self.store.set("practice_passed", "true")?;
+        }
+        self.update_session(id, |i| {
+            i.snapshot.insertion = outcome;
+            i.snapshot.milestone = milestone
+        });
+        Ok(final_text)
+    }
+    /// Persist a failure (raw text and audio are kept) and publish the
+    /// terminal phase.
+    fn finish_record(
+        &self,
+        id: &str,
+        result: R<String>,
+        mut capture_result: Option<mpsc::Receiver<R<u64>>>,
+    ) {
+        if let Err(ref msg) = result {
+            self.stop_capture(id);
+            if let Some(receiver) = capture_result.take() {
+                // Wait for the tap to final-sync so the journal is complete
+                // before the failure is recorded.
+                let _ = receiver.recv();
+            }
+            if let Err(e) = self.store.fail(id, msg) {
+                eprintln!("Could not persist failed session {id}: {e}")
+            }
+        }
+        self.update_session(id, |i| {
+            i.active = None;
+            i.snapshot.level = 0.;
+            i.snapshot.speech = false;
+            match result {
+                Ok(t) => {
+                    i.snapshot.phase = Phase::Complete;
+                    i.snapshot.final_text = t
+                }
+                Err(e) => {
+                    i.snapshot.phase = Phase::Failed;
+                    i.snapshot.error = e
+                }
+            }
+        });
     }
     pub fn play_audio(&self, id: &str, app: &AppHandle) -> R<()> {
         if self.inner.lock().map_err(err)?.active.is_some() {
@@ -531,7 +705,7 @@ impl Runtime {
     pub fn recover(self: &Arc<Self>, id: &str) -> R<()> {
         let id = uuid::Uuid::parse_str(id).map_err(err)?.to_string();
         let mut i = self.inner.lock().map_err(err)?;
-        if i.active.is_some() || i.snapshot.engine != "ready" {
+        if i.active.is_some() || i.snapshot.engine != Engine::Ready {
             return Err("Wait for the engine and current recording".into());
         }
         if !self.store.recoverable(&id)? {
@@ -541,13 +715,7 @@ impl Runtime {
         self.store.state(&id, "processing")?;
         let stop = Arc::new(AtomicBool::new(true));
         i.active = Some(Active { stop: stop.clone() });
-        i.snapshot.id = Some(id.clone());
-        i.snapshot.phase = "processing".into();
-        i.snapshot.error.clear();
-        i.snapshot.partial.clear();
-        i.snapshot.final_text.clear();
-        i.snapshot.insertion.clear();
-        i.snapshot.milestone = None;
+        i.snapshot.begin_session(id.clone(), Phase::Processing);
         if self
             .tx
             .try_send(Job::Record {
@@ -561,6 +729,9 @@ impl Runtime {
             .is_err()
         {
             i.active = None;
+            i.snapshot.phase = Phase::Failed;
+            i.snapshot.error = "Inference worker unavailable".into();
+            self.publish(&mut i);
             self.store.fail(&id, "Inference worker unavailable")?;
             return Err("Inference worker unavailable".into());
         }
@@ -572,5 +743,90 @@ impl Runtime {
             return Err("Search is too long".into());
         }
         self.store.history(offset, q)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(phase: Phase, insertion: &str, milestone: Option<u64>) -> Snapshot {
+        Snapshot {
+            phase,
+            insertion: insertion.into(),
+            milestone,
+            level: 0.25,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn phases_serialize_to_frontend_names() {
+        for (phase, name) in [
+            (Phase::Idle, "idle"),
+            (Phase::Starting, "starting"),
+            (Phase::Recording, "recording"),
+            (Phase::Processing, "processing"),
+            (Phase::Normalizing, "normalizing"),
+            (Phase::Inserting, "inserting"),
+            (Phase::Complete, "complete"),
+            (Phase::Failed, "failed"),
+        ] {
+            assert_eq!(serde_json::to_value(phase).unwrap(), name);
+            assert_eq!(phase.as_str(), name);
+            assert!(phase == name);
+        }
+        for engine in [
+            Engine::Missing,
+            Engine::Preparing,
+            Engine::Ready,
+            Engine::Failed,
+        ] {
+            assert_eq!(serde_json::to_value(engine).unwrap(), engine.as_str());
+        }
+        assert!(Engine::Preparing == "preparing");
+        assert!(Engine::Missing != "ready");
+    }
+
+    #[test]
+    fn notch_phase_mapping() {
+        use notch_phase::*;
+        assert_eq!(snap(Phase::Idle, "", None).notch().0, IDLE);
+        assert_eq!(snap(Phase::Starting, "", None).notch().0, STARTING);
+        assert_eq!(snap(Phase::Recording, "", None).notch(), (RECORDING, 0.25));
+        for p in [Phase::Processing, Phase::Normalizing, Phase::Inserting] {
+            assert_eq!(snap(p, "", None).notch().0, PROCESSING);
+        }
+        assert_eq!(snap(Phase::Complete, "confirmed", None).notch().0, SAVED);
+        assert_eq!(
+            snap(Phase::Complete, "no_speech", None).notch().0,
+            NO_SPEECH
+        );
+        for outcome in ["blocked", "failed_before_delivery", "posted_unverified"] {
+            assert_eq!(
+                snap(Phase::Complete, outcome, Some(5000)).notch().0,
+                NEEDS_YOU
+            );
+        }
+        assert_eq!(
+            snap(Phase::Complete, "confirmed", Some(5000)).notch(),
+            (MILESTONE, 5000.)
+        );
+        assert_eq!(snap(Phase::Failed, "", None).notch().0, NEEDS_YOU);
+    }
+
+    #[test]
+    fn begin_session_clears_previous_session() {
+        let mut s = snap(Phase::Complete, "confirmed", Some(1000));
+        s.partial = "old".into();
+        s.final_text = "old".into();
+        s.error = "old".into();
+        s.speech = true;
+        s.begin_session("new".into(), Phase::Starting);
+        assert_eq!(s.id.as_deref(), Some("new"));
+        assert_eq!(s.phase, Phase::Starting);
+        assert!(s.partial.is_empty() && s.final_text.is_empty() && s.error.is_empty());
+        assert!(s.insertion.is_empty() && s.milestone.is_none() && !s.speech);
+        assert_eq!(s.level, 0.);
     }
 }

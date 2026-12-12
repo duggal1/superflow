@@ -38,21 +38,47 @@ const BLOCK: usize = 1024;
 const FIRST_PUBLICATION_SAMPLES: u64 = 1280;
 const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(150);
 const MAX_RECORDING: Duration = Duration::from_secs(30 * 60);
+const JOURNAL_FAILED: &str = "Audio journal write failed; captured prefix retained";
 
 type StartedCb = Box<dyn FnOnce() + Send>;
 type LevelCb = Box<dyn FnMut(f32, u64) + Send>;
 
+/// How long a queued session may wait for an input stream before it is
+/// failed. Without this, a session begun while no microphone can be opened
+/// would never be adopted, and the inference worker would block forever on
+/// its capture result.
+const PENDING_STREAM_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Everything the tap needs to journal and report one session.
+pub struct Begin {
+    pub publication: crate::audio_publication::Writer,
+    /// Set by `Runtime::stop`; the tap then runs the post-roll hang.
+    pub stop: Arc<AtomicBool>,
+    /// Set by the tap once the journal is final-synced.
+    pub done: Arc<AtomicBool>,
+    pub result: mpsc::SyncSender<R<u64>>,
+    /// External dictations also require Accessibility + Input Monitoring.
+    pub external: bool,
+    /// Hotkey handler delay, widens the pre-roll backtrack.
+    pub lateness_ms: f64,
+}
+
 struct Pending {
     dir: PathBuf,
     spool: Spool,
-    publication: crate::audio_publication::Writer,
-    stop: Arc<AtomicBool>,
-    done: Arc<AtomicBool>,
-    result: mpsc::SyncSender<R<u64>>,
+    session: Begin,
     started: Option<StartedCb>,
     level: LevelCb,
-    external: bool,
-    lateness_ms: f64,
+    queued: Instant,
+}
+
+impl Pending {
+    /// Fail a session that never reached the stream.
+    fn reject(self, reason: &str) {
+        // The receiver may already be gone if the session was torn down.
+        let _ = self.session.result.send(Err(reason.into()));
+        self.session.done.store(true, Ordering::Release);
+    }
 }
 
 /// Shared handle between `session.rs` and the tap thread.
@@ -106,12 +132,7 @@ impl Shared {
     pub fn begin(
         self: &Arc<Self>,
         dir: &Path,
-        publication: crate::audio_publication::Writer,
-        stop: Arc<AtomicBool>,
-        done: Arc<AtomicBool>,
-        result: mpsc::SyncSender<R<u64>>,
-        external: bool,
-        lateness_ms: f64,
+        session: Begin,
         started: impl FnOnce() + Send + 'static,
         level: impl FnMut(f32, u64) + Send + 'static,
     ) -> R<()> {
@@ -123,16 +144,28 @@ impl Shared {
         *slot = Some(Pending {
             dir: dir.to_path_buf(),
             spool,
-            publication,
-            stop,
-            done,
-            result,
+            session,
             started: Some(Box::new(started)),
             level: Box::new(level),
-            external,
-            lateness_ms,
+            queued: Instant::now(),
         });
         Ok(())
+    }
+    /// Fail a queued session that has waited too long for a stream.
+    fn expire_pending(&self) {
+        let expired = self.pending.lock().ok().and_then(|mut slot| {
+            if slot
+                .as_ref()
+                .is_some_and(|p| p.queued.elapsed() >= PENDING_STREAM_TIMEOUT)
+            {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        if let Some(p) = expired {
+            p.reject("No microphone input is available");
+        }
     }
 }
 
@@ -170,6 +203,7 @@ impl Live {
             }
             Err(e) => Err(e),
         };
+        // The worker may have given up on this session already.
         let _ = self.result.send(out);
         self.done.store(true, Ordering::Release);
         // Session boundary: nothing from this dictation may attach to
@@ -186,9 +220,8 @@ impl Live {
 }
 
 struct Opened {
-    // Held for its lifetime: dropping it stops the input stream.
-    #[allow(dead_code)]
-    stream: cpal::Stream,
+    /// Held for its lifetime: dropping it stops the input stream.
+    _stream: cpal::Stream,
     ring: Arc<ArrayQueue<f32>>,
     overrun: Arc<AtomicBool>,
     source_error: Arc<AtomicBool>,
@@ -225,7 +258,6 @@ fn open_stream() -> Option<Opened> {
         for frame in data.chunks_exact(channels) {
             let x = frame.iter().copied().map(&convert).sum::<f32>() / channels as f32;
             if queue.push(x).is_err() {
-                let _ = lost;
                 lost.store(true, Ordering::Relaxed);
             }
         }
@@ -264,7 +296,7 @@ fn open_stream() -> Option<Opened> {
     };
     stream.play().ok()?;
     Some(Opened {
-        stream,
+        _stream: stream,
         ring,
         overrun,
         source_error,
@@ -278,7 +310,8 @@ fn tap_loop(shared: Arc<Shared>) {
         let opened = match open_stream() {
             Some(o) => o,
             None => {
-                thread::sleep(Duration::from_millis(500));
+                shared.expire_pending();
+                thread::sleep(Duration::from_millis(250));
                 continue 'reopen;
             }
         };
@@ -302,10 +335,10 @@ fn tap_loop(shared: Arc<Shared>) {
                     if live.is_some() && !forced {
                         // Session start only begins while recording if
                         // it saw phase 2; a race here just retries.
-                        if let Ok(mut slot) = shared.pending.lock() {
-                            if slot.is_none() {
-                                *slot = Some(p);
-                            }
+                        if let Ok(mut slot) = shared.pending.lock()
+                            && slot.is_none()
+                        {
+                            *slot = Some(p);
                         }
                     } else {
                         // Re-trigger during the post-roll hang: finish
@@ -321,28 +354,38 @@ fn tap_loop(shared: Arc<Shared>) {
                         let Pending {
                             dir,
                             mut spool,
-                            publication,
-                            stop,
-                            done,
-                            result,
+                            session,
                             mut started,
                             level,
-                            external,
-                            lateness_ms,
+                            queued: _,
                         } = p;
-                        let seg = preroll.take_segment(lateness_ms);
+                        let seg = preroll.take_segment(session.lateness_ms);
                         let seg_seconds = seg.len() as f64 / SR as f64;
+                        let mut failure = None;
                         if !seg.is_empty() {
                             // Journal the segment as a 16 kHz source
                             // packet (negative PTS) plus the identical
                             // conditioned samples, so replay/recovery
                             // sees the same audio the live path does.
-                            let _ = spool.append_source(&seg, SR as f64, -seg_seconds);
-                            let _ = spool.append_conditioned(&seg);
+                            if spool
+                                .append_source(&seg, SR as f64, -seg_seconds)
+                                .and_then(|()| spool.append_conditioned(&seg))
+                                .is_err()
+                            {
+                                failure = Some(JOURNAL_FAILED.to_owned());
+                            }
                             if let Some(cb) = started.take() {
                                 cb();
                             }
                         }
+                        let Begin {
+                            publication,
+                            stop,
+                            done,
+                            result,
+                            external,
+                            lateness_ms: _,
+                        } = session;
                         live = Some(Live {
                             dir,
                             spool,
@@ -361,7 +404,7 @@ fn tap_loop(shared: Arc<Shared>) {
                             post: PostRoll::new(),
                             last_active: false,
                             permission_check: Instant::now(),
-                            failure: None,
+                            failure,
                         });
                     }
                 }
@@ -386,22 +429,22 @@ fn tap_loop(shared: Arc<Shared>) {
                 }
                 break 'run;
             }
-            if let Some(l) = live.as_mut() {
-                if l.failure.is_none() {
-                    if l.began.elapsed() >= MAX_RECORDING {
-                        l.failure =
-                            Some("Recording reached the 30-minute limit; audio retained".into());
-                    } else if l.permission_check.elapsed() >= Duration::from_secs(1) {
-                        l.permission_check = Instant::now();
-                        if crate::state(0) != "granted"
-                            || (l.external
-                                && (crate::state(1) != "granted" || crate::state(2) != "granted"))
-                        {
-                            l.failure = Some("Recording permission changed; audio retained".into());
-                        }
-                    } else if opened.overrun.load(Ordering::Acquire) {
-                        l.failure = Some("Audio buffer overflow; captured prefix retained".into());
+            if let Some(l) = live.as_mut()
+                && l.failure.is_none()
+            {
+                if l.began.elapsed() >= MAX_RECORDING {
+                    l.failure =
+                        Some("Recording reached the 30-minute limit; audio retained".into());
+                } else if l.permission_check.elapsed() >= Duration::from_secs(1) {
+                    l.permission_check = Instant::now();
+                    if crate::state(0) != "granted"
+                        || (l.external
+                            && (crate::state(1) != "granted" || crate::state(2) != "granted"))
+                    {
+                        l.failure = Some("Recording permission changed; audio retained".into());
                     }
+                } else if opened.overrun.load(Ordering::Acquire) {
+                    l.failure = Some("Audio buffer overflow; captured prefix retained".into());
                 }
             }
             block.clear();
@@ -421,11 +464,7 @@ fn tap_loop(shared: Arc<Shared>) {
                         {
                             // Journal write failed; keep the session's
                             // failure sticky and drain what we can.
-                            if l.failure.is_none() {
-                                l.failure = Some(
-                                    "Audio journal write failed; captured prefix retained".into(),
-                                );
-                            }
+                            l.failure.get_or_insert_with(|| JOURNAL_FAILED.to_owned());
                         }
                         l.source_pos += block.len() as u64;
                         conditioned.clear();
@@ -433,7 +472,9 @@ fn tap_loop(shared: Arc<Shared>) {
                             pipeline.process(&mut block, opened.rate as f64, &mut conditioned);
                         l.spool.set_clip_stats(pipeline.clip_stats());
                         l.last_active = reading.active;
-                        let _ = l.spool.append_conditioned(&conditioned);
+                        if l.spool.append_conditioned(&conditioned).is_err() {
+                            l.failure.get_or_insert_with(|| JOURNAL_FAILED.to_owned());
+                        }
                         if l.stop.load(Ordering::Acquire) {
                             // Dual-write hang audio into the pre-roll
                             // ring: if the user re-triggers within the
@@ -487,10 +528,10 @@ fn tap_loop(shared: Arc<Shared>) {
                         finished = Some(Ok(l.spool.samples));
                     }
                 }
-                if let Some(msg) = &l.failure {
-                    if opened.ring.is_empty() {
-                        finished = Some(Err(msg.clone()));
-                    }
+                if let Some(msg) = &l.failure
+                    && opened.ring.is_empty()
+                {
+                    finished = Some(Err(msg.clone()));
                 }
             }
             if let Some(result) = finished {
@@ -505,5 +546,62 @@ fn tap_loop(shared: Arc<Shared>) {
         }
         // Stream died or was torn down: drop it and reopen.
         drop(opened);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(shared: &Arc<Shared>) -> (PathBuf, mpsc::Receiver<R<u64>>, Arc<AtomicBool>) {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let (publication, _reader) = crate::audio_publication::channel();
+        let (result, rx) = mpsc::sync_channel(1);
+        let done = Arc::new(AtomicBool::new(false));
+        let session = Begin {
+            publication,
+            stop: Arc::new(AtomicBool::new(false)),
+            done: done.clone(),
+            result,
+            external: false,
+            lateness_ms: 0.,
+        };
+        shared.begin(&dir, session, || {}, |_, _| {}).unwrap();
+        (dir, rx, done)
+    }
+
+    #[test]
+    fn queued_session_fails_when_no_stream_opens() {
+        let shared = Shared::new();
+        let (dir, rx, done) = queue(&shared);
+        // Fresh: still waiting for the stream.
+        shared.expire_pending();
+        assert!(rx.try_recv().is_err());
+        assert!(!done.load(Ordering::Acquire));
+        // A second session cannot queue behind it.
+        let (publication, _r) = crate::audio_publication::channel();
+        let (result, _rx2) = mpsc::sync_channel(1);
+        let other = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&other).unwrap();
+        let second = Begin {
+            publication,
+            stop: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicBool::new(false)),
+            result,
+            external: false,
+            lateness_ms: 0.,
+        };
+        assert!(shared.begin(&other, second, || {}, |_, _| {}).is_err());
+        // Past the timeout: rejected with a reason, slot freed, worker unblocked.
+        shared.pending.lock().unwrap().as_mut().unwrap().queued =
+            Instant::now() - PENDING_STREAM_TIMEOUT;
+        shared.expire_pending();
+        let got = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(got.unwrap_err(), "No microphone input is available");
+        assert!(done.load(Ordering::Acquire));
+        assert!(shared.pending.lock().unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
     }
 }
