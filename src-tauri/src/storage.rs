@@ -89,6 +89,16 @@ impl Store {
             .map_err(err)?;
         Ok(())
     }
+    pub fn discard(&self, id: &str) -> R<()> {
+        let deleted = self.conn()?.execute(
+            "DELETE FROM sessions WHERE id=?1 AND status='recording' AND insertion_status='none' AND final_text=''",
+            [id],
+        ).map_err(err)?;
+        if deleted != 1 {
+            return Err("Recording can no longer be discarded".into());
+        }
+        Ok(())
+    }
     pub fn state(&self, id: &str, status: &str) -> R<()> {
         self.conn()?
             .execute(
@@ -414,6 +424,22 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discard_only_removes_an_unfinished_recording() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = Store::open(&dir).unwrap();
+        store.begin("cancel").unwrap();
+        store.begin("keep").unwrap();
+        store.raw("keep", "saved", 16000).unwrap();
+        store.discard("cancel").unwrap();
+        assert!(store.get_entry("cancel").is_err());
+        assert!(!store.recoverable("cancel").unwrap());
+        assert!(store.discard("keep").is_err());
+        assert_eq!(store.get_entry("keep").unwrap().raw_text, "saved");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn uncertain_delivery_never_reposts() {
         let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

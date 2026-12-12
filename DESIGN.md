@@ -165,7 +165,7 @@ Sidebar (216px, navy): wink + name, nav (Dashboard, History, Settings; selected 
 - Hold ⌃ ⌥ Space stays the default: press starts, release stops.
 - With Hands-free on (Settings or the Shortcut step; stored as `hands_free` in SQLite): a tap shorter than 300ms waits 400ms for a second press; a second press inside the window latches, and the next single press stops. A lone tap stops when the window lapses. Long holds never latch.
 - The state machine is a pure function (`native::Hotkey::step`) with unit tests; the mode shows in the notch, the sidebar footer and the dashboard live strip via the `hotkey` event.
-- Esc to cancel a latched session is not implemented: it needs a cancel API in the session runtime.
+- Esc cancels a latched session, clears the live transcript and closes the notch. No text is inserted or saved to History. Hold-to-talk ignores Esc.
 
 ## 12. Proof
 

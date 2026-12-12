@@ -615,6 +615,10 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
 public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32, Double) -> Void) -> Int32 {
     guard CGPreflightListenEventAccess(), IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted else { return 0 }
     let handler: (NSEvent) -> Void = { event in
+        if event.keyCode == 53 && event.type == .keyDown && !event.isARepeat {
+            callback(2, 0, 0)
+            return
+        }
         guard event.keyCode == 49 else { return }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .keyDown && modifiers.contains([.control,.option]) && !event.isARepeat && !keyHeld {

@@ -64,11 +64,13 @@ pub enum KeyEvent {
     Tick { now: u64 },
     /// The session ended some other way (UI stop, failure, cap).
     Ended,
+    Escape,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAction {
     Start,
     Stop,
+    Cancel,
     /// Call back with `Tick` after this many ms.
     Schedule(u64),
 }
@@ -91,6 +93,7 @@ impl Hotkey {
     pub fn step(self, event: KeyEvent, hands_free: bool) -> (Hotkey, Option<KeyAction>) {
         use {Hotkey::*, KeyAction::*, KeyEvent::*};
         match (self, event) {
+            (Latched { .. }, Escape) => (Idle, Some(Cancel)),
             (_, Ended) => (Idle, None),
             (Idle, Down { now, can_start: true }) => (Holding { since: now }, Some(Start)),
             (Holding { since }, Up { now }) => {
@@ -167,6 +170,11 @@ fn drive(event: KeyEvent, target: i32, latency_ms: f64) {
                 return;
             }
         }
+        Some(KeyAction::Cancel) => {
+            if let Err(e) = r.cancel() {
+                r.report_error(e);
+            }
+        }
         Some(KeyAction::Stop) => {
             let _ = r.stop();
         }
@@ -193,6 +201,10 @@ fn drive(event: KeyEvent, target: i32, latency_ms: f64) {
 }
 extern "C" fn hotkey(down: i32, target: i32, latency_ms: f64) {
     let Some(r) = RUNTIME.get() else { return };
+    if down == 2 {
+        drive(KeyEvent::Escape, 0, 0.);
+        return;
+    }
     if SHORTCUT_ARMED.load(Ordering::Acquire) {
         if down == 1 && target == 0 {
             SHORTCUT_DOWN.store(true, Ordering::Release);
@@ -597,6 +609,35 @@ mod tests {
         }
         (state, actions)
     }
+    #[test]
+    fn escape_only_cancels_a_latched_recording() {
+        for held in [true, false] {
+            assert_eq!(Latched { held }.step(Escape, true), (Idle, Some(Cancel)));
+        }
+        for state in [
+            Idle,
+            Holding { since: 0 },
+            Pending { until: 500 },
+            Releasing,
+        ] {
+            assert_eq!(state.step(Escape, true), (state, None));
+        }
+        assert_eq!(
+            run(
+                &[
+                    down(0),
+                    Up { now: 50 },
+                    down(100),
+                    Escape,
+                    Up { now: 120 },
+                    Tick { now: 500 }
+                ],
+                true
+            ),
+            (Idle, vec![Start, Schedule(LATCH_WINDOW_MS), Cancel])
+        );
+    }
+
     #[test]
     fn hold_starts_on_down_and_stops_on_up() {
         for hands_free in [false, true] {

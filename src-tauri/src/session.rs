@@ -189,6 +189,36 @@ struct Active {
 struct Inner {
     snapshot: Snapshot,
     active: Option<Active>,
+    cancelled: std::collections::HashSet<String>,
+}
+
+impl Inner {
+    fn cancel(&mut self) -> R<String> {
+        if !matches!(self.snapshot.phase, Phase::Starting | Phase::Recording) {
+            return Err("No active recording".into());
+        }
+        let active = self.active.as_ref().ok_or("No active recording")?;
+        let id = self.snapshot.id.take().ok_or("Missing recording ID")?;
+        self.cancelled.insert(id.clone());
+        active.stop.store(true, Ordering::Release);
+        self.active = None;
+        self.snapshot.begin_session(String::new(), Phase::Idle);
+        self.snapshot.id = None;
+        Ok(id)
+    }
+
+    // Seal the decision under the same lock as Escape, even on a device error.
+    fn accept_capture(&mut self, id: &str) -> bool {
+        if self.cancelled.contains(id) {
+            return false;
+        }
+        if self.snapshot.id.as_deref() == Some(id)
+            && matches!(self.snapshot.phase, Phase::Starting | Phase::Recording)
+        {
+            self.snapshot.phase = Phase::Processing;
+        }
+        true
+    }
 }
 #[derive(Clone, Copy)]
 pub enum Purpose {
@@ -226,6 +256,7 @@ impl Runtime {
             inner: Mutex::new(Inner {
                 snapshot: Snapshot::default(),
                 active: None,
+                cancelled: Default::default(),
             }),
             store,
             root,
@@ -430,6 +461,13 @@ impl Runtime {
         self.publish(&mut i);
         Ok(())
     }
+    pub fn cancel(&self) -> R<()> {
+        let mut inner = self.inner.lock().map_err(err)?;
+        let id = inner.cancel()?;
+        let result = self.store.discard(&id);
+        self.publish(&mut inner);
+        result
+    }
     pub fn stop(&self) -> R<()> {
         let mut i = self.inner.lock().map_err(err)?;
         if !matches!(i.snapshot.phase, Phase::Starting | Phase::Recording) {
@@ -595,6 +633,9 @@ impl Runtime {
             Some(receiver) => receiver.recv().map_err(err)?,
             None => Ok(0),
         };
+        if !self.inner.lock().map_err(err)?.accept_capture(id) {
+            return Ok(String::new());
+        }
         let (raw, samples) = match recognition {
             Ok(value) => value,
             Err(e) => {
@@ -660,16 +701,32 @@ impl Runtime {
         result: R<String>,
         mut capture_result: Option<mpsc::Receiver<R<u64>>>,
     ) {
-        if let Err(ref msg) = result {
+        if result.is_err() {
             self.stop_capture(id);
             if let Some(receiver) = capture_result.take() {
                 // Wait for the tap to final-sync so the journal is complete
                 // before the failure is recorded.
                 let _ = receiver.recv();
             }
-            if let Err(e) = self.store.fail(id, msg) {
-                eprintln!("Could not persist failed session {id}: {e}")
+        }
+        // The tap has closed its files. A new session may already own the UI.
+        let cancelled = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            inner.accept_capture(id);
+            inner.cancelled.remove(id)
+        };
+        if cancelled {
+            if let Err(e) = std::fs::remove_dir_all(self.root.join("sessions").join(id)) {
+                self.report_error(format!("Could not discard recording audio: {e}"));
             }
+            return;
+        }
+        if let Err(ref msg) = result
+            && let Err(e) = self.store.fail(id, msg)
+        {
+            eprintln!("Could not persist failed session {id}: {e}")
         }
         self.update_session(id, |i| {
             i.active = None;
@@ -758,6 +815,32 @@ mod tests {
             level: 0.25,
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn cancel_stops_capture_and_survives_a_new_recording() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut inner = Inner {
+            snapshot: Snapshot::default(),
+            active: Some(Active { stop: stop.clone() }),
+            cancelled: Default::default(),
+        };
+        inner
+            .snapshot
+            .begin_session("first".into(), Phase::Recording);
+        inner.snapshot.partial = "private".into();
+        assert_eq!(inner.cancel().unwrap(), "first");
+        assert!(stop.load(Ordering::Acquire));
+        assert_eq!(inner.snapshot.phase, Phase::Idle);
+        assert!(inner.snapshot.id.is_none() && inner.snapshot.partial.is_empty());
+        assert!(inner.cancel().is_err());
+        inner
+            .snapshot
+            .begin_session("second".into(), Phase::Starting);
+        assert!(!inner.accept_capture("first"));
+        assert_eq!(inner.snapshot.phase, Phase::Starting);
+        assert!(inner.accept_capture("second"));
+        assert!(inner.cancel().is_err());
     }
 
     #[test]
