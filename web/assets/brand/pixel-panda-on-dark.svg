@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">Pixel panda mascot</title>
+  <desc id="description">A minimal geometric panda face and body built from crisp square shapes.</desc>
+  <path fill="#F2F2F2" d="M160 32h192v64H160z M32 96h128v64H32z M352 96h128v64H352z M32 160h64v128H32z M416 160h64v128H416z M32 288h448v64H32z M160 352h64v64H160z M288 352h64v64H288z M32 416h128v64H32z M352 416h128v64H352z M160 192h64v64H160z M288 192h64v64H288z"/>
+  <path fill="#050505" d="M160 96h192v64H160z M96 160h320v128H96z"/>
+</svg>

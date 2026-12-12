@@ -1,3 +1,40 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><title>Superflow</title><link rel="stylesheet" href="./style.css"><script type="module" src="./onboarding.js"></script></head>
-<body><main class="shell"><section class="painting" aria-label="Procedural pigment landscape"><canvas id="art" aria-hidden="true"></canvas></section><section class="setup" aria-labelledby="heading"><header class="top"><span class="wordmark" id="setup-wordmark">Superflow</span><span id="step" class="meta">1 / 6</span></header><div class="body" id="content"></div><footer><div id="progress" class="progress" aria-label="Setup progress"></div><div class="actions"><button id="back" class="secondary" hidden>Back</button><button id="next" class="primary">Get started</button></div><p id="status" role="status" aria-live="polite"></p></footer></section></main><main id="workspace" class="workspace" hidden></main><div id="toast" role="status" aria-live="polite" hidden></div></body></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#0A0A0A">
+    <title>Superflow</title>
+    <link rel="icon" href="./assets/brand/pixel-panda-on-dark.svg" type="image/svg+xml">
+    <link rel="preload" href="./assets/fonts/InstrumentSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="./assets/fonts/SerifVinci.otf" as="font" type="font/otf" crossorigin>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./onboarding.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <aside class="onboarding-identity" aria-label="Superflow keeps dictation on this Mac">
+        <canvas class="shader-canvas" id="identity-shader" aria-hidden="true"></canvas>
+        <img class="identity-logo" src="./assets/brand/pixel-panda-on-dark.svg" alt="Pixel panda mascot">
+        <div class="identity-center">
+          <p class="identity-label">ON-DEVICE DICTATION</p>
+          <p class="identity-statement">Speak freely.<br>Keep it here.</p>
+        </div>
+      </aside>
+      <section class="setup" aria-labelledby="heading">
+        <div class="body" id="content"></div>
+        <footer class="setup-footer">
+          <div id="progress" class="progress" aria-label="Setup progress"></div>
+          <div class="actions">
+            <button id="back" class="secondary" hidden>Back</button>
+            <button id="next" class="primary">Get started</button>
+          </div>
+          <p id="status" role="status" aria-live="polite"></p>
+        </footer>
+      </section>
+    </main>
+    <main id="workspace" class="workspace" hidden></main>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

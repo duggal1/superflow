@@ -81,8 +81,9 @@ private var previousNotchPhase: Int32 = 0
 private func focused(_ pid: pid_t) -> AXUIElement? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &value) == .success,
-          let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-    return (value as! AXUIElement)
+          let value,
+          CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return unsafeBitCast(value, to: AXUIElement.self)
 }
 private func textAttribute(_ e: AXUIElement, _ name: String) -> String? {
     var value: CFTypeRef?
@@ -137,9 +138,10 @@ public func insertText(_ target: Int32, _ utf8: UnsafePointer<CChar>?) -> Int32 
     if let old = textAttribute(current,kAXValueAttribute), old.utf16.count <= 262144 {
         var rawRange: CFTypeRef?
         if AXUIElementCopyAttributeValue(current,kAXSelectedTextRangeAttribute as CFString,&rawRange) == .success,
-           let rawRange, CFGetTypeID(rawRange) == AXValueGetTypeID() {
+           let rawRange,
+           CFGetTypeID(rawRange) == AXValueGetTypeID() {
             var range = CFRange()
-            let value = rawRange as! AXValue
+            let value = unsafeBitCast(rawRange, to: AXValue.self)
             if AXValueGetValue(value,.cfRange,&range), range.location >= 0, range.length >= 0,
                range.location <= old.utf16.count, range.length <= old.utf16.count - range.location {
                 let result=(old as NSString).replacingCharacters(in:NSRange(location:range.location,length:range.length),with:text)
@@ -225,7 +227,7 @@ private final class NotchGlass: NSVisualEffectView {
         layer?.cornerRadius = 20
         layer?.masksToBounds = true
     }
-    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+    required init?(coder: NSCoder) { return nil }
 }
 private final class PixelNotchView: NSView {
     var amplitude: CGFloat = 0
@@ -347,23 +349,32 @@ public func updateNotch(_ phase: Int32, _ level: Float) {
     }
 }
 @_cdecl("superflow_install_hotkey")
-public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32) -> Void) -> Int32 {
+public func installHotkey(_ callback: @escaping @convention(c) (Int32, Int32, Double) -> Void) -> Int32 {
     guard CGPreflightListenEventAccess(), IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted else { return 0 }
-    if let hotkeyMonitor { NSEvent.removeMonitor(hotkeyMonitor) }
-    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-    hotkeyMonitor = nil; localMonitor = nil; keyHeld = false
     let handler: (NSEvent) -> Void = { event in
         guard event.keyCode == 49 else { return }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .keyDown && modifiers.contains([.control,.option]) && !event.isARepeat && !keyHeld {
-            keyHeld = true;callback(1,currentTarget())
-        } else if event.type == .keyUp && keyHeld { keyHeld=false;callback(0,0) }
+            // Report handler lateness from the EVENT timestamp (same
+            // uptime clock), not handler time, so the Rust pre-roll
+            // backtrack can size how much pre-trigger audio to attach.
+            let latencyMs = max(0,(ProcessInfo.processInfo.systemUptime - event.timestamp) * 1000)
+            keyHeld = true;callback(1,currentTarget(),latencyMs)
+        } else if event.type == .keyUp && keyHeld { keyHeld=false;callback(0,0,0) }
     }
-    hotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.keyUp],handler:handler)
-    localMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { event in
+    guard let nextHotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.keyUp],handler:handler) else { return 0 }
+    guard let nextLocalMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp],handler:{ event in
         handler(event);return event
+    }) else {
+        NSEvent.removeMonitor(nextHotkeyMonitor)
+        return 0
     }
-    return hotkeyMonitor == nil ? 0 : 1
+    if let hotkeyMonitor { NSEvent.removeMonitor(hotkeyMonitor) }
+    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    hotkeyMonitor = nextHotkeyMonitor
+    localMonitor = nextLocalMonitor
+    keyHeld = false
+    return 1
 }
 
 import AVFoundation
