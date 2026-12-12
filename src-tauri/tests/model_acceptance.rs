@@ -11,6 +11,8 @@ mod inference;
 mod models;
 #[path = "../src/normalization.rs"]
 mod normalization;
+#[path = "../src/session_audio.rs"]
+mod session_audio;
 #[path = "../src/storage.rs"]
 mod storage;
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool, time::Instant};

@@ -16,10 +16,18 @@ use std::{
     fs::File,
     num::NonZeroU32,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
+/// Nemotron prompt language for every dictation.
+pub const ASR_LANGUAGE: &str = "auto";
+/// S1-mini input budget per cleanup group, in S1 tokens. Long single-pass inputs
+/// made greedy decoding loop until the output cap (measured on real dictation).
+const GROUP_TOKENS: usize = 160;
+/// Cleanup groups that kept raw ASR text because S1 failed or was rejected
+/// (diagnostics; also read by the benchmark harness).
+pub static S1_FALLBACK_GROUPS: AtomicUsize = AtomicUsize::new(0);
 pub struct Engine {
     asr: OnlineRecognizer,
     vad: VoiceActivityDetector,
@@ -136,11 +144,24 @@ impl Engine {
         dir: &Path,
         done: &AtomicBool,
         publication: Option<&crate::audio_publication::Reader>,
+        event: impl FnMut(String, bool),
+    ) -> R<(String, u64)> {
+        self.recognize_in(ASR_LANGUAGE, dir, done, publication, event)
+    }
+    /// The production streaming loop with an explicit Nemotron prompt language
+    /// (`auto`, `en`, `hi`, ... from the encoder's prompt_dictionary). Benchmarks
+    /// call this directly so an A/B differs from shipping only by this string.
+    pub fn recognize_in(
+        &self,
+        language: &str,
+        dir: &Path,
+        done: &AtomicBool,
+        publication: Option<&crate::audio_publication::Reader>,
         mut event: impl FnMut(String, bool),
     ) -> R<(String, u64)> {
         self.vad.reset();
         let stream = self.asr.create_stream();
-        stream.set_option("language", "auto");
+        stream.set_option("language", language);
         let mut consumed = 0u64;
         let mut file = None;
         let mut previous = String::new();
@@ -245,19 +266,30 @@ impl Cleaner {
     }
     fn cleanup(&self, input: &str) -> R<String> {
         let deadline = Instant::now() + Duration::from_secs(180);
-        let parts = crate::normalization::cleanup_groups(input)?;
+        let vocab = self.model.vocab();
+        let parts = crate::normalization::cleanup_groups_by(input, GROUP_TOKENS, |s| {
+            vocab.tokenize(s.as_bytes(), false, false).len()
+        })?;
         let mut cleaned = Vec::with_capacity(parts.len());
         for part in parts {
-            if Instant::now() >= deadline {
-                return Err("Cleanup deadline exceeded; original retained".into());
+            let result = if Instant::now() >= deadline {
+                Err("Cleanup deadline exceeded".to_string())
+            } else {
+                self.cleanup_group(part, deadline)
+                    .and_then(|text| crate::normalization::inspect_s1(part, &text))
+            };
+            if let Err(reason) = &result {
+                // A failed or rejected group keeps its own raw ASR text instead of
+                // failing the whole dictation (which inserted nothing).
+                S1_FALLBACK_GROUPS.fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"s1_group_fallback","reason":reason,"bytes":part.len()})
+                );
             }
-            let text = self.cleanup_group(part, deadline)?;
-            let checked = crate::normalization::inspect_s1(part, &text)?;
-            if !checked.is_empty() {
-                cleaned.push(checked)
-            }
+            cleaned.push(crate::normalization::group_text(part, result));
         }
-        Ok(cleaned.join("\n\n"))
+        Ok(crate::normalization::join_groups(&cleaned))
     }
     fn cleanup_group(&self, input: &str, deadline: Instant) -> R<String> {
         let prompt = format!(

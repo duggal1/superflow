@@ -135,11 +135,14 @@ fn cardinal(phrase: &str) -> Option<String> {
     }
     (kind != 0).then(|| (total + current).to_string())
 }
+const PROTECTED: &str = r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+";
+const NUM_WORD: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
+const NUM_START: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
 fn normalize_quantities(text: &str) -> String {
     static Q: OnceLock<Regex> = OnceLock::new();
     static V: OnceLock<Regex> = OnceLock::new();
-    const N: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
-    const START: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
+    const N: &str = NUM_WORD;
+    const START: &str = NUM_START;
     let pattern = || format!(r"{START}(?:[ -]+{N}){{0,18}}");
     let v=V.get_or_init(||Regex::new(&format!(r"(?i)\b(Next\.js|GPT|version|Python|Node\.js|React|iOS|macOS|Rust)\s+({START}(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?(?: point(?: (?:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)?)\b")).unwrap());
     let text = v
@@ -316,54 +319,6 @@ mod tests {
     }
 }
 
-pub fn cleanup_groups(input: &str) -> R<Vec<&str>> {
-    // Prefer complete paragraph/sentence boundaries. Reject indivisible oversized text
-    // instead of cutting a protected literal or sending overlapping words to the model.
-    const MAX_BYTES: usize = 1800;
-    const MAX_GROUPS: usize = 48;
-    if input.is_empty() {
-        return Err("No text to clean".into());
-    }
-    let mut groups = Vec::new();
-    let mut remaining = input.trim();
-    while remaining.len() > MAX_BYTES {
-        let mut end = MAX_BYTES;
-        while !remaining.is_char_boundary(end) {
-            end -= 1
-        }
-        let prefix = &remaining[..end];
-        let protected =
-            Regex::new(r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+")
-                .map_err(crate::storage::err)?;
-        let safe = |cut: usize| {
-            !protected
-                .find_iter(remaining)
-                .any(|m| m.start() < cut && cut < m.end())
-        };
-        let cut = prefix
-            .rmatch_indices(". ")
-            .map(|(i, _)| i + 2)
-            .find(|i| safe(*i))
-            .or_else(|| {
-                prefix
-                    .char_indices()
-                    .rev()
-                    .find(|(i, c)| c.is_whitespace() && *i > 0 && safe(*i))
-                    .map(|(i, _)| i)
-            })
-            .ok_or("Long dictation has no safe cleanup boundary")?;
-        let (head, tail) = remaining.split_at(cut);
-        groups.push(head.trim());
-        remaining = tail.trim_start();
-        if groups.len() >= MAX_GROUPS {
-            return Err("Dictation exceeds cleanup group limit".into());
-        }
-    }
-    if !remaining.is_empty() {
-        groups.push(remaining)
-    }
-    Ok(groups)
-}
 #[cfg(test)]
 mod group_tests {
     use super::*;
@@ -371,10 +326,10 @@ mod group_tests {
     fn nonoverlapping_groups() {
         let sentence = "This is a complete sentence with words. ";
         let s = sentence.repeat(170);
-        let groups = cleanup_groups(&s).unwrap();
+        let groups = cleanup_groups_by(&s, 1800, str::len).unwrap();
         assert!(groups.len() > 1);
         assert_eq!(groups.join(" "), s.trim());
-        assert!(cleanup_groups(&"x".repeat(2300)).is_err());
+        assert!(cleanup_groups_by(&"x".repeat(2300), 1800, str::len).is_err());
     }
 }
 
@@ -454,6 +409,21 @@ pub fn inspect_s1(input: &str, output: &str) -> R<String> {
         .any(|(n, v)| actual.get(n).copied().unwrap_or(0) < *v)
     {
         return Err("S1-mini removed a protected numeric value".into());
+    }
+    // ASR spells numbers out; S1 may turn them into digits or keep the words,
+    // but must not drop or change them.
+    let spoken = spoken_numbers(input, true);
+    if !spoken.is_empty() {
+        let mut have = actual.clone();
+        for (n, v) in spoken_numbers(&output, false) {
+            *have.entry(n).or_insert(0) += v
+        }
+        if spoken
+            .iter()
+            .any(|(n, v)| have.get(n).copied().unwrap_or(0) < *v)
+        {
+            return Err("S1-mini changed a spoken number; original retained".into());
+        }
     }
     let retract = Regex::new(r"(?i)\bno\s+(?:sorry|wait)\b").map_err(crate::storage::err)?;
     let neg = Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b")
@@ -539,5 +509,240 @@ mod s1_contract_tests {
         assert!(inspect_s1(input, &output).is_err());
         let legit = "Please remember that I will call you tomorrow morning and after lunch I will call you tomorrow afternoon before the meeting ends.";
         assert!(inspect_s1(legit, legit).is_ok());
+    }
+}
+
+/// Split text into cleanup groups of at most `max_units` (per `measure`, e.g. S1
+/// tokens). Groups are balanced (k = ceil(total/max) roughly equal parts, so no
+/// tiny tail), cut at the strongest boundary in reach (sentence end > clause
+/// > space), never inside a protected literal, and never overlap or drop text:
+/// `groups.join(" ") == input.trim()` modulo boundary whitespace.
+pub fn cleanup_groups_by(
+    input: &str,
+    max_units: usize,
+    measure: impl Fn(&str) -> usize,
+) -> R<Vec<&str>> {
+    const MAX_GROUPS: usize = 48;
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("No text to clean".into());
+    }
+    let protected = Regex::new(PROTECTED).map_err(crate::storage::err)?;
+    let spans: Vec<(usize, usize)> = protected
+        .find_iter(input)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+    // Candidate cut = byte index of a whitespace char; strength from the char before.
+    let mut cuts: Vec<(usize, u8)> = Vec::new();
+    for (i, c) in input.char_indices() {
+        if !c.is_whitespace() || i == 0 || spans.iter().any(|&(s, e)| s < i && i < e) {
+            continue;
+        }
+        let prev = input[..i].chars().next_back().unwrap_or(' ');
+        if prev.is_whitespace() {
+            continue;
+        }
+        let strength = match prev {
+            '.' | '?' | '!' => 3,
+            ',' | ';' | ':' => 2,
+            _ => 1,
+        };
+        cuts.push((i, strength));
+    }
+    let mut groups = Vec::new();
+    let mut start = 0usize;
+    loop {
+        let rest = input[start..].trim_start();
+        let start_abs = input.len() - rest.len();
+        let total = measure(rest);
+        if total <= max_units {
+            if !rest.is_empty() {
+                groups.push(rest);
+            }
+            break;
+        }
+        let parts = total.div_ceil(max_units.max(1));
+        let target = total.div_ceil(parts);
+        let fits = |end: usize| measure(&input[start_abs..end]) <= max_units;
+        let mine: Vec<(usize, u8)> = cuts.iter().copied().filter(|&(i, _)| i > start_abs).collect();
+        // Largest cut that still fits the bound (binary search: measure is monotone).
+        let (mut lo, mut hi) = (0usize, mine.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(mine[mid].0) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo == 0 {
+            return Err("Long dictation has no safe cleanup boundary".into());
+        }
+        let reach = &mine[..lo];
+        // Prefer cuts near the balanced target: search the window [target*0.6, max]
+        // for the strongest boundary, latest-first among equals near the target.
+        let lowest = (target * 6) / 10;
+        let mut best: Option<(usize, u8, usize)> = None;
+        for &(i, st) in reach.iter().rev() {
+            let units = measure(&input[start_abs..i]);
+            if units < lowest {
+                break;
+            }
+            let dist = units.abs_diff(target);
+            let better = match best {
+                None => true,
+                Some((_, bs, bd)) => st > bs || (st == bs && dist < bd),
+            };
+            if better {
+                best = Some((i, st, dist));
+            }
+        }
+        let cut = best.map(|b| b.0).unwrap_or(reach[lo - 1].0);
+        groups.push(input[start_abs..cut].trim_end());
+        start = cut;
+        if groups.len() >= MAX_GROUPS {
+            return Err("Dictation exceeds cleanup group limit".into());
+        }
+    }
+    Ok(groups)
+}
+/// Join cleaned groups with one space. ASR text carries no paragraph breaks;
+/// cleanup groups are an internal split, so they must not invent paragraphs.
+pub fn join_groups(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+/// Text kept for one group: the guarded S1 output, or, when S1 failed or its
+/// output was rejected, that group's own raw ASR text (never dropped, never
+/// cleaned by a different group's output).
+pub fn group_text(raw: &str, cleaned: R<String>) -> String {
+    match cleaned {
+        Ok(text) => text,
+        Err(_) => raw.trim().to_owned(),
+    }
+}
+
+/// Values of spoken number phrases ("twenty five" -> "25"). With `protect_only`,
+/// keeps only phrases worth guarding: value >= 10 or multi-word, not followed
+/// by an ordinal word ("twenty first"), and not retracted by a spoken
+/// correction ("forty two no sorry forty three" keeps only 43).
+fn spoken_numbers(s: &str, protect_only: bool) -> BTreeMap<String, usize> {
+    static P: OnceLock<Regex> = OnceLock::new();
+    static RETRACT: OnceLock<Regex> = OnceLock::new();
+    let p = P.get_or_init(|| {
+        Regex::new(&format!(r"(?i)\b{NUM_START}(?:[ -]+{NUM_WORD})*\b")).unwrap()
+    });
+    let retract = RETRACT.get_or_init(|| {
+        Regex::new(r"(?i)^[\s,;]*(?:no\s+sorry|no\s+wait|sorry|actually|i\s+mean)[\s,;]*$").unwrap()
+    });
+    let found: Vec<_> = p.find_iter(s).collect();
+    let mut out = BTreeMap::new();
+    for (i, m) in found.iter().enumerate() {
+        let mut words: Vec<&str> = m
+            .as_str()
+            .split(|c: char| c.is_whitespace() || c == '-')
+            .filter(|w| !w.is_empty())
+            .collect();
+        while words
+            .last()
+            .is_some_and(|w| ["and", "point", "oh"].contains(&w.to_lowercase().as_str()))
+        {
+            words.pop();
+        }
+        let Some(value) = cardinal(&words.join(" ").to_lowercase()) else {
+            continue;
+        };
+        if protect_only {
+            let next = s[m.end()..].split_whitespace().next().unwrap_or("").to_lowercase();
+            let next = next.trim_matches(|c: char| !c.is_alphanumeric());
+            let ordinal = next.ends_with("th") || ["first", "second", "third"].contains(&next);
+            let retracted = found
+                .get(i + 1)
+                .is_some_and(|n| retract.is_match(&s[m.end()..n.start()]));
+            let small = words.len() < 2 && value.parse::<f64>().is_ok_and(|v| v < 10.);
+            if ordinal || retracted || small {
+                continue;
+            }
+        }
+        *out.entry(value).or_insert(0usize) += 1
+    }
+    out
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+    #[test]
+    fn spoken_number_words_are_protected() {
+        // ASR emits numbers as words; a cleanup that drops or changes them must not pass.
+        let input = "set the timeout to twenty five seconds and retry three hundred times";
+        assert!(inspect_s1(input, "Set the timeout to seconds and retry 300 times.").is_err());
+        assert!(inspect_s1(input, "Set the timeout to 26 seconds and retry 300 times.").is_err());
+        assert!(inspect_s1(input, "Set the timeout to 25 seconds and retry 300 times.").is_ok());
+        assert!(
+            inspect_s1(
+                input,
+                "Set the timeout to twenty-five seconds and retry three hundred times."
+            )
+            .is_ok()
+        );
+        // Spoken retraction keeps only the corrected value.
+        assert!(inspect_s1("make it forty two no sorry forty three", "Make it 43.").is_ok());
+        // Small counting words are not protected ("one of the", "two of us").
+        assert!(inspect_s1("one of the two options", "One of the two options.").is_ok());
+        assert!(inspect_s1("one of the two options", "One of the options.").is_ok());
+    }
+    #[test]
+    fn token_groups_are_bounded_balanced_and_lossless() {
+        let words = |s: &str| s.split_whitespace().count();
+        let s = "alpha beta gamma delta. ".repeat(12) + "tail words here";
+        let groups = cleanup_groups_by(&s, 20, words).unwrap();
+        assert!(groups.len() >= 3);
+        assert!(groups.iter().all(|g| words(g) <= 20), "{groups:?}");
+        assert_eq!(groups.join(" "), s.trim());
+        // Prefers sentence ends over arbitrary spaces when one is in reach.
+        assert!(
+            groups[..groups.len() - 1].iter().all(|g| g.ends_with('.')),
+            "{groups:?}"
+        );
+        // No sentence punctuation at all: still bounded, never cuts a protected literal.
+        let flat = "word ".repeat(50) + "see /tmp/a/very/long/path " + &"word ".repeat(50);
+        let g = cleanup_groups_by(&flat, 30, words).unwrap();
+        assert!(g.iter().all(|x| words(x) <= 30));
+        assert!(g.iter().any(|x| x.contains("/tmp/a/very/long/path")));
+        assert_eq!(g.join(" "), flat.trim());
+        // Balanced: no tiny tail group when the text is only a bit over the bound.
+        let b = "one two three four five. ".repeat(5); // 25 words
+        let g = cleanup_groups_by(&b, 20, words).unwrap();
+        assert_eq!(g.len(), 2);
+        assert!(g.iter().all(|x| words(x) >= 10), "{g:?}");
+        assert_eq!(
+            cleanup_groups_by("short text", 20, words).unwrap(),
+            vec!["short text"]
+        );
+    }
+    #[test]
+    fn groups_rejoin_without_paragraph_breaks() {
+        // ASR text has no paragraph breaks; cleanup groups are an internal split.
+        let parts = vec![
+            "First part.".to_string(),
+            String::new(),
+            "Second part.".to_string(),
+        ];
+        assert_eq!(join_groups(&parts), "First part. Second part.");
+    }
+    #[test]
+    fn failed_group_falls_back_to_its_own_raw_text() {
+        let raw = "please send the deck to priya before noon";
+        assert_eq!(group_text(raw, Err("loop".into())), raw);
+        assert_eq!(
+            group_text(raw, Ok("Please send the deck to Priya before noon.".into())),
+            "Please send the deck to Priya before noon."
+        );
+        assert_eq!(group_text("um uh", Ok(String::new())), "");
     }
 }
