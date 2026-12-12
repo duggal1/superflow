@@ -1,5 +1,8 @@
 # 2026-12-12 — Superflow follow-up
 
+- Esc cancels latched sessions. Dashboard hints at Esc. History search respects the 256-byte UTF-8 limit. Passed 80 bin and 50 portable tests, Chromium with mocked IPC, and strict all-target Clippy. Native behavior NOT VERIFIED. See `.proof/codex-pass/{unit-after,core,final-browser.log,strict}`.
+- Current cleanup on English reduced failures from 3/40 to zero and disagreement from 31.32% to 27.33%. Auto worsened from 88.10% to 98.44%. Rejected the stricter single-digit experiment. See handoff.md.
+
 - Replaced both panda assets with the supplied wink, including the ASCII field, PNG and ICNS. All 11 PNG masks matched the grid. Chromium passed with simulated IPC and zero drops in four timing runs. Native UI NOT VERIFIED. Proof in `.proof/codex-pass/icon-check` and `.proof/codex-pass/shots/report.json`.
 - Built the benchmark in the existing target. All 40 auto raws match baseline. Forced English reduced raw disagreement from 104.99% to 30.06% (1,983 Willow words) and flips from 25 to zero. DEGRADED replay. See handoff.md.
 - Updated IPC tables with all 30 commands and both new events. Proof in `.proof/codex-pass/ipc`.

@@ -1,3 +1,16 @@
+# Cleanup comparison on 40 hard clips
+
+DEGRADED replay. Raw inputs matched exactly across the previous and current cleanup binaries. Disagreement is normalized word edit distance against 1,983 Willow words. The 40 clips are the manifest prefix.
+
+| Language and cleanup | Disagreement | Failures | Numbers kept | Script flips |
+|---|---:|---:|---:|---:|
+| Auto, previous | 88.10% | 7/40 | 18/81 | 18/40 |
+| Auto, current | 98.44% | 0/40 | 26/81 | 24/40 |
+| English, previous | 31.32% | 3/40 | 50/81 | 0/40 |
+| English, current | 27.33% | 0/40 | 58/81 | 0/40 |
+
+Failed rows count as empty output. Current cleanup falls back to raw groups, which can add many mismatched words in auto mode. English raw kept 63/81 numbers. The stricter single-digit experiment kept 61/81 after cleanup, but fallbacks went from 5 to 8 groups, median disagreement rose from 27.99% to 28.27% and one fewer clip ended with punctuation. Rejected. Proof in `.proof/codex-pass/{baseline,clean-auto,legacy-en,clean-en,candidate}.score`.
+
 # Paired replay on December 12
 
 DEGRADED. Rebuilt from the checked-in source. All 40 baseline raw texts reproduced exactly with auto. The manifest labels all 40 English. On 1,983 normalized Willow words, forced English reduced raw disagreement from 104.99% to 30.06%, script flips from 25/40 to 0/40, and increased number retention from 29/81 to 63/81. Willow agreement measures similarity only. See `.proof/codex-pass/{sha,auto.score,en.score}`. The earlier handoff follows.
