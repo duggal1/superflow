@@ -1,3 +1,12 @@
+# Session 2026-12-12 (Opus 5.5 supervisor) — live log, newest first
+
+- Branch `agent/claude/elite-pass` (from dirty main @15c959e). Inherited uncommitted work committed in slices (5a08448..30b6219), whole Rust crate rustfmt'd (was dense one-liners).
+- Models: canonical dir `~/Library/Application Support/com.duggal.superflow/models/` now complete via HARD LINKS to the legacy copies (no extra disk): encoder/decoder/joiner.int8.onnx + tokens.txt + s1.gguf (sha == pin) + silero.onnx + asr-manifest.json (hashes computed from files). Stale nemotron.tar.part removed. `verified.json` stamp gets written on first launch.
+- Backend fixes (main): stuck-session fix — a session queued while no mic stream can open now fails after 1.5 s instead of blocking the inference worker forever (test + mutation caught); conditioned/backtrack journal write errors are sticky failures (were `let _`); typed Phase/Engine enums (wire names unchanged); session worker split into run_prepare/run_record/finish_record; notch mapping is a tested pure fn; launch skips 1.7 s model re-hash when files unchanged (stamp of len/mtime/inode, full re-verify otherwise); capture loop wakes from the audio callback (was 4 ms poll forever). `cargo test --bin superflow` 59/59; `tests/core` 43/43 (run with CARGO_TARGET_DIR=src-tauri/target to save disk).
+- Open (main): `clippy --all-targets` broken by tests/model_acceptance.rs (quality agent's file, note left). Tap keeps the mic open permanently after onboarding (orange dot, privacy) — product decision for the user. Live-mic behaviour of the capture wake change NOT VERIFIED (no mic TCC for agents).
+- Fleet: DESIGN agent (web/, Permissions.swift, native.rs, main.rs, storage.rs queries, DESIGN.md) and QUALITY agent (audio.rs, inference.rs, normalization.rs, session_audio.rs, tests/, Willow benchmark, Cohere nano eval) running in the shared tree. Ownership + heavy-job lease rules: `.proof/coordination.md`. Only main commits.
+- Constraints: 8 GB RAM (froze before), ~8 GB disk free — one heavy job at a time, no new target dirs.
+
 # Handoff: Superflow, written 2026-12-12 01:12 IST (Asia/Calcutta)
 
 ## 1. Snapshot
