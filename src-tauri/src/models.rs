@@ -135,6 +135,15 @@ fn fingerprints(root: &Path) -> Option<Vec<(u64, i128, u64)>> {
         .map(|n| fingerprint(&root.join(n)))
         .collect()
 }
+/// Record the current fingerprints as verified. The caller must have just
+/// verified every file's pinned digest itself (install() does: downloads
+/// hash while streaming against the pins, extraction digests each member
+/// of the already-verified archive).
+fn stamp_current(root: &Path) -> R<()> {
+    let current = fingerprints(root).ok_or("Installed models are incomplete")?;
+    let bytes = serde_json::to_vec(&current).map_err(err)?;
+    atomic(&root.join(STAMP), &bytes)
+}
 /// Full SHA-256 verification of every installed file (~1.2 GB).
 fn verify(root: &Path, pins: &Pins) -> bool {
     let Ok(bytes) = fs::read(root.join("asr-manifest.json")) else {
@@ -258,9 +267,9 @@ pub fn install(root: &Path, mut report: impl FnMut(u64, u64, &str)) -> R<()> {
         VAD_SHA,
         |n| report(475274007 + 484219808 + n, TOTAL, "Silero VAD"),
     )?;
-    if !installed(root) {
-        return Err("Installed models failed verification".into());
-    }
+    // Every artifact was verified against its pin above, so stamp the
+    // result instead of re-hashing ~1.1 GB in a second installed() pass.
+    stamp_current(root)?;
     if let Err(e) = fs::remove_file(archive) {
         eprintln!("Model archive cleanup: {e}")
     }
@@ -313,6 +322,25 @@ mod tests {
         assert!(installed_with(&root, &pins));
         fs::remove_file(root.join("tokens.txt")).unwrap();
         assert!(!installed_with(&root, &pins));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stamp_current_marks_files_verified_until_they_change() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        for n in INSTALLED {
+            fs::write(root.join(n), n.as_bytes()).unwrap();
+        }
+        fs::write(root.join("asr-manifest.json"), b"{}").unwrap();
+        stamp_current(&root).unwrap();
+        // Stamp hit: installed even though the contents would fail a full
+        // digest check, exactly like the post-install path relies on.
+        let wrong = Pins { s1: "0", vad: "0" };
+        assert!(installed_with(&root, &wrong));
+        fs::write(root.join("s1.gguf"), b"tampered").unwrap();
+        assert!(!installed_with(&root, &wrong));
+        assert!(stamp_current(&root).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 
