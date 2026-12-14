@@ -489,33 +489,43 @@ impl Runtime {
     }
     fn work(&self, rx: mpsc::Receiver<Job>) {
         let mut engine: Option<Inference> = None;
+        // Readiness first: the boot Prepare job queued by Runtime::new must
+        // not wait behind the one-time legacy import. No Record job can be
+        // queued before Ready (start/recover both require it), so the
+        // import still runs before any recognition work is processed.
+        if let Ok(job) = rx.recv() {
+            self.handle_job(&mut engine, job);
+        }
         self.import_legacy_once();
         while let Ok(job) = rx.recv() {
-            match job {
-                Job::Prepare { install } => self.run_prepare(&mut engine, install),
-                Job::Record {
-                    id,
-                    dir,
-                    done,
-                    capture_result,
-                    publication,
-                    purpose,
-                } => {
-                    let mut capture_result = capture_result;
-                    let result = match engine.as_ref() {
-                        Some(e) => self.run_record(
-                            e,
-                            &id,
-                            &dir,
-                            &done,
-                            &mut capture_result,
-                            publication.as_ref(),
-                            purpose,
-                        ),
-                        None => Err("Models did not initialize".into()),
-                    };
-                    self.finish_record(&id, result, capture_result);
-                }
+            self.handle_job(&mut engine, job);
+        }
+    }
+    fn handle_job(&self, engine: &mut Option<Inference>, job: Job) {
+        match job {
+            Job::Prepare { install } => self.run_prepare(engine, install),
+            Job::Record {
+                id,
+                dir,
+                done,
+                capture_result,
+                publication,
+                purpose,
+            } => {
+                let mut capture_result = capture_result;
+                let result = match engine.as_ref() {
+                    Some(e) => self.run_record(
+                        e,
+                        &id,
+                        &dir,
+                        &done,
+                        &mut capture_result,
+                        publication.as_ref(),
+                        purpose,
+                    ),
+                    None => Err("Models did not initialize".into()),
+                };
+                self.finish_record(&id, result, capture_result);
             }
         }
     }
@@ -566,11 +576,6 @@ impl Runtime {
         match result {
             Ok(loaded) => {
                 *engine = loaded;
-                if engine.is_some()
-                    && let Err(e) = self.ensure_tap(false)
-                {
-                    eprintln!("Pre-roll tap: {e}")
-                }
                 let state = if engine.is_some() {
                     Engine::Ready
                 } else {
@@ -579,7 +584,14 @@ impl Runtime {
                 self.update(|i| {
                     i.snapshot.engine = state;
                     i.snapshot.error.clear()
-                })
+                });
+                // The pre-roll tap is optional at boot (start() forces it)
+                // and its startup must not delay the Ready snapshot.
+                if engine.is_some()
+                    && let Err(e) = self.ensure_tap(false)
+                {
+                    eprintln!("Pre-roll tap: {e}")
+                }
             }
             Err(e) => self.update(|i| {
                 i.snapshot.engine = Engine::Failed;
