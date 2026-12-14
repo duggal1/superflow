@@ -58,6 +58,7 @@ const MOCK = () => {
   const permissions = {microphone: 'notDetermined', accessibility: 'notGranted', inputMonitoring: 'denied'};
   const T = window.__test = {calls: [], rows: [], dictionary: [], copied: [], recovered: [], played: [], measured: 0, emit, update, permissions,
     setup: false, shortcut: false, practice: false, handsFree: false, sound: true, volume: 100,
+    requestLatency: {}, hangPermission: null, failPermission: null,
     get snapshot() { return snapshot; }};
   const TOTAL = 475274007 + 484219808 + 1807522;
   let download = 0;
@@ -136,7 +137,10 @@ const MOCK = () => {
         case 'permission_status': return {...permissions};
         case 'watch_permissions': return;
         case 'request_permission':
+          if (T.hangPermission === args.permission) return new Promise(() => {});
+          if (T.failPermission === args.permission) throw {code: 'permission_request_failed', message: 'Could not request permission.'};
           if (args.permission === 'microphone' && !args.settings) setTimeout(() => { permissions.microphone = 'granted'; emit('permissions', {...permissions}); }, 250);
+          if (T.requestLatency[args.permission]) await new Promise(r => setTimeout(r, T.requestLatency[args.permission]));
           return;
         case 'repair_shortcut': return;
         case 'snapshot': return snapshot;
@@ -275,8 +279,39 @@ try {
   await settle(page);
   await stable('permissions');
   await shot(page, '02-permissions');
+  // Permission requests: a triple-click while the IPC is in flight coalesces to
+  // one call, and once it settles the row shows its retry label again (the grant
+  // watch runs in the background; the button is a deliberate retry, not stuck).
+  await page.evaluate(() => { window.__test.requestLatency.accessibility = 600; });
+  await page.evaluate(() => {
+    const b = [...document.querySelectorAll('.permission-action')].find(x => x.getAttribute('aria-label')?.startsWith('Open Settings: Accessibility'));
+    b.click(); b.click(); b.click();
+  });
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('.permission-action')].find(x => x.getAttribute('aria-label')?.includes('Accessibility'))?.textContent), 'Waiting…', 'in-flight request shows Waiting');
+  await page.waitForTimeout(800);
+  const axCalls = await page.evaluate(() => window.__test.calls.filter(c => c[0] === 'request_permission' && c[1].permission === 'accessibility'));
+  assert.equal(axCalls.length, 1, 'triple click coalesced to one request_permission IPC');
+  assert.deepEqual(axCalls[0][1], {permission: 'accessibility', settings: true}, 'notGranted Accessibility opens Settings (explicit prompt path)');
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('.permission-action')].find(x => x.getAttribute('aria-label')?.startsWith('Open Settings: Accessibility'))?.textContent), 'Open Settings', 'settled watch period is a retry, not Waiting');
+  await page.evaluate(() => { window.__test.requestLatency.accessibility = 0; });
+  // A permission IPC that never settles must not wedge the UI: the button times
+  // out, shows why, and a deliberate retry goes through.
+  await page.evaluate(() => { window.__test.hangPermission = 'inputMonitoring'; });
+  await page.getByRole('button', {name: 'Open Settings: Input monitoring'}).click();
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByRole('button', {name: /Input monitoring/}).isDisabled(), true, 'hung request disables its row while pending');
+  await page.waitForFunction(() => ![...document.querySelectorAll('.permission-action')].find(x => x.getAttribute('aria-label')?.includes('Input monitoring'))?.disabled, null, {timeout: 15000});
+  assert.match(await page.locator('.permission-notice').innerText(), /timed out/i, 'hang timeout is reported in the notice');
+  await page.evaluate(() => { window.__test.hangPermission = null; });
+  const imCallsBefore = await page.evaluate(() => window.__test.calls.filter(c => c[0] === 'request_permission' && c[1].permission === 'inputMonitoring').length);
+  await page.getByRole('button', {name: /Input monitoring/}).click();
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => window.__test.calls.filter(c => c[0] === 'request_permission' && c[1].permission === 'inputMonitoring').length), imCallsBefore + 1, 'retry after timeout reaches IPC');
+  assert.deepEqual(await page.evaluate(() => window.__test.calls.filter(c => c[0] === 'request_permission' && c[1].permission === 'inputMonitoring').at(-1)[1]), {permission: 'inputMonitoring', settings: true}, 'denied Input Monitoring opens Settings');
   // Allow microphone: the mock grants it 250 ms later via a pushed `permissions` event only.
   await page.getByRole('button', {name: 'Allow: Microphone'}).click();
+  assert.deepEqual(await page.evaluate(() => window.__test.calls.filter(c => c[0] === 'request_permission' && c[1].permission === 'microphone').at(-1)[1]), {permission: 'microphone', settings: false}, 'notDetermined microphone uses the system prompt, not Settings');
   const pushLatency = await page.evaluate(() => new Promise(done => {
     const row = document.querySelector('[data-permission=microphone]');
     const t0 = performance.now();
