@@ -65,23 +65,41 @@ async fn request_permission(
     };
     #[cfg(target_os = "macos")]
     {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        app.run_on_main_thread(move || {
-            let _ = tx
-                .send(unsafe { superflow_request_permission(kind, if settings { 1 } else { 0 }) });
-        })
-        .map_err(|_| {
-            error(
-                "permission_request_failed",
-                "Could not schedule native permission request.",
-            )
-        })?;
-        match rx.recv_timeout(std::time::Duration::from_secs(10)) {
-            Ok(1) => Ok(()),
-            _ => Err(error(
-                "permission_request_failed",
-                "Could not open macOS permission settings.",
-            )),
+        // Duplicate clicks coalesce: a second request for the same permission
+        // while one is in flight returns immediately instead of re-prompting.
+        // The bounded main-thread wait runs on a blocking thread, never on the
+        // async runtime; Swift returns after initiating (prompt shown or pane
+        // open started), so this normally settles in milliseconds.
+        match native::begin_permission_request(kind) {
+            None => Ok(()),
+            Some(_guard) => {
+                match tauri::async_runtime::spawn_blocking(move || {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    app.run_on_main_thread(move || {
+                        let _ = tx.send(unsafe {
+                            superflow_request_permission(kind, if settings { 1 } else { 0 })
+                        });
+                    })
+                    .map_err(|e| e.to_string())?;
+                    let code = rx
+                        .recv_timeout(native::PERMISSION_REQUEST_TIMEOUT)
+                        .map_err(|_| "Permission request timed out.".to_string())?;
+                    native::permission_request_outcome(code)
+                })
+                .await
+                {
+                    Ok(result) => result.map_err(|message| AppError {
+                        code: "permission_request_failed",
+                        message,
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                    }),
+                    Err(_) => Err(AppError {
+                        code: "permission_request_failed",
+                        message: "Permission request did not complete.".into(),
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -357,7 +375,17 @@ fn hotkey_state() -> &'static str {
 }
 #[tauri::command]
 async fn watch_permissions(app: AppHandle, fast: bool) -> Result<(), AppError> {
-    command(native::watch_permissions(&app, fast))
+    // native::watch_permissions waits (bounded) for the main thread; keep that
+    // wait off the async runtime.
+    match tauri::async_runtime::spawn_blocking(move || native::watch_permissions(&app, fast)).await
+    {
+        Ok(result) => command(result),
+        Err(e) => Err(AppError {
+            code: "runtime_error",
+            message: format!("Permission watch did not complete: {e}"),
+            request_id: uuid::Uuid::new_v4().to_string(),
+        }),
+    }
 }
 fn main() {
     tauri::Builder::default()
