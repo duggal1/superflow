@@ -33,6 +33,74 @@ public func permissionStatus(_ kind: Int32) -> Int32 {
 }
 
 private var microphoneRequestInFlight = false
+private var settingsOpenInFlight: Set<Int32> = []
+private var lastAccessibilityPromptAt: CFTimeInterval = -10
+
+// Open the exact System Settings pane for `kind`, reporting failures through
+// the completion handler. The pane URL scheme is undocumented, so a failed
+// open falls back to launching the System Settings app itself; the user then
+// navigates by hand (the UI notice names the pane). Open attempts are
+// coalesced per kind while one is in flight, so rapid clicks open one pane.
+private func openSettingsPane(_ kind: Int32) -> Int32 {
+    if settingsOpenInFlight.contains(kind) { return 1 }
+    let pane: String
+    switch kind {
+    case 0: pane = "Privacy_Microphone"
+    case 1: pane = "Privacy_Accessibility"
+    default: pane = "Privacy_ListenEvent"
+    }
+    settingsOpenInFlight.insert(kind)
+    func finish(_ error: Error?) {
+        DispatchQueue.main.async {
+            settingsOpenInFlight.remove(kind)
+            if let error {
+                NSLog("Superflow: settings pane %@ failed (%@); opening System Settings", pane, error.localizedDescription)
+                _ = openSettingsApp(kind)
+            }
+            pushPermissions()
+        }
+    }
+    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane) else {
+        settingsOpenInFlight.remove(kind)
+        return openSettingsApp(kind)
+    }
+    NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in finish(error) }
+    return 1
+}
+
+private func openSettingsApp(_ kind: Int32) -> Int32 {
+    let candidates = ["/System/Applications/System Settings.app", "/System/Applications/System Preferences.app"]
+    guard let path = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+        NSLog("Superflow: no System Settings app found")
+        settingsOpenInFlight.remove(kind)
+        return 0
+    }
+    if settingsOpenInFlight.contains(kind) { return 1 }
+    settingsOpenInFlight.insert(kind)
+    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: NSWorkspace.OpenConfiguration()) { _, error in
+        DispatchQueue.main.async {
+            settingsOpenInFlight.remove(kind)
+            if let error { NSLog("Superflow: System Settings fallback failed: %@", error.localizedDescription) }
+            pushPermissions()
+        }
+    }
+    return 1
+}
+
+// Explicit user intent only (this entry point is reached from a UI click).
+// Prompting is not granting: the return value is the current trust, which
+// stays false until the user grants in Settings, so status is re-read from
+// the frameworks instead of trusting the prompt outcome.
+private func promptAccessibility() {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard now - lastAccessibilityPromptAt >= 1 else { return }
+    lastAccessibilityPromptAt = now
+    let options: [CFString: Bool] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true]
+    let trusted = AXIsProcessTrustedWithOptions(options as CFDictionary)
+    NSLog("Superflow: accessibility prompt requested (trusted=%@)", trusted ? "yes" : "no")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { pushPermissions() }
+}
+
 // Called on AppKit's main thread. Return whether the request was initiated,
 // not whether the user granted it. The caller re-reads the live frameworks.
 @_cdecl("superflow_request_permission")
@@ -41,28 +109,33 @@ public func requestPermission(_ kind: Int32, _ settings: Int32) -> Int32 {
     let status = permissionStatus(kind)
     if status == 1 { return 1 }
     if status == 5 { return 0 }
-    if settings == 0 && status == 0 && kind == 0 {
-        if microphoneRequestInFlight { return 1 }
-        microphoneRequestInFlight = true
-        AVCaptureDevice.requestAccess(for: .audio) { _ in
-            DispatchQueue.main.async { microphoneRequestInFlight = false; pushPermissions() }
-        }
-        return 1
-    }
-    if settings == 0 && status == 0 && kind == 2 {
-        _ = CGRequestListenEventAccess()
-        pushPermissions()
-        if permissionStatus(kind) == 1 { return 1 }
-    }
-
-    let pane: String
     switch kind {
-    case 0: pane = "Privacy_Microphone"
-    case 1: pane = "Privacy_Accessibility"
-    default: pane = "Privacy_ListenEvent"
+    case 0:
+        if settings == 0 && status == 0 {
+            if microphoneRequestInFlight { return 1 }
+            microphoneRequestInFlight = true
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                DispatchQueue.main.async { microphoneRequestInFlight = false; pushPermissions() }
+            }
+            return 1
+        }
+        return openSettingsPane(kind)
+    case 1:
+        promptAccessibility()
+        if settings == 0 { pushPermissions(); return 1 }
+        return openSettingsPane(kind)
+    default:
+        if settings == 0 && status == 0 {
+            _ = CGRequestListenEventAccess()
+            // The prompt result is only the current state; re-read shortly
+            // after, because TCC state can lag the user's answer.
+            for delay in [0.3, 1.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { pushPermissions() }
+            }
+            return 1
+        }
+        return openSettingsPane(kind)
     }
-    guard let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?" + pane) else { return 0 }
-    return NSWorkspace.shared.open(url) ? 1 : 0
 }
 
 
