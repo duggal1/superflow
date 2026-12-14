@@ -575,6 +575,107 @@ pub fn wave_bytes(dir: &std::path::Path, samples: u64) -> R<Vec<u8>> {
     write_wave(dir, samples, &mut out)?;
     Ok(out)
 }
+
+/// Largest preview chunk the backend will hand over in one IPC call (10 s of
+/// 16 kHz mono PCM16). The webview asks for 5 s; the cap keeps any single
+/// response bounded regardless of caller.
+pub const MAX_PREVIEW_CHUNK_SAMPLES: u64 = 16_000 * 10;
+/// (bucket seconds, max buckets) per precomputed peak level, coarse to fine.
+/// Bucket counts are capped, so the peaks payload stays bounded no matter how
+/// long the recording is; the webview pools from the finest level that still
+/// covers its column count (multiresolution without rescanning the audio).
+pub const PEAK_SPECS: [(f64, usize); 3] = [(1.0, 512), (0.1, 4096), (0.01, 32_768)];
+
+/// Precomputed multiresolution peaks for a session, computed in Rust by a
+/// single streaming pass over the journaled f32 audio (never decoded in the
+/// webview). Each level is max |sample| per bucket, sqrt-normalised to the
+/// loudest bucket and stored as a byte 0–255 — the webview pools these to its
+/// canvas width instead of scanning decoded audio itself.
+pub fn preview_peaks(dir: &std::path::Path, samples: u64) -> R<Vec<Vec<u8>>> {
+    if samples == 0 {
+        return Err("No audio was saved for this dictation".into());
+    }
+    let duration = samples as f64 / 16_000.0;
+    let counts: Vec<usize> = PEAK_SPECS
+        .iter()
+        .map(|&(bucket_seconds, cap)| {
+            (duration / bucket_seconds)
+                .ceil()
+                .clamp(1.0, cap as f64)
+                .min(samples as f64) as usize
+        })
+        .collect();
+    let spans: Vec<u64> = counts
+        .iter()
+        .map(|&c| samples.div_ceil(c.max(1) as u64))
+        .collect();
+    let mut peaks: Vec<Vec<f32>> = counts.iter().map(|&c| vec![0.0; c]).collect();
+    let mut loudest = 1e-4f32;
+    let mut file = std::fs::File::open(dir.join("audio.asr.f32le")).map_err(err)?;
+    let mut remaining = samples;
+    let mut index = 0u64;
+    while remaining > 0 {
+        let n = remaining.min(8192) as usize;
+        let block = crate::audio_spool::read_samples(&mut file, n)?;
+        for value in block {
+            let v = value.clamp(-1.0, 1.0).abs();
+            if v > loudest {
+                loudest = v;
+            }
+            for (level, out) in peaks.iter_mut().enumerate() {
+                let bucket = (index / spans[level]).min(out.len() as u64 - 1) as usize;
+                if v > out[bucket] {
+                    out[bucket] = v;
+                }
+            }
+            index += 1;
+        }
+        remaining -= n as u64;
+    }
+    Ok(peaks
+        .iter()
+        .map(|level| {
+            level
+                .iter()
+                .map(|&v| (v / loudest).sqrt().clamp(0.0, 1.0).mul_add(255.0, 0.5) as u8)
+                .collect()
+        })
+        .collect())
+}
+
+/// A bounded slice of a session's audio as a standalone 16 kHz mono PCM16 WAV
+/// (`start`/`count` in samples, clamped to the checkpointed prefix). Seeking
+/// anywhere in a long recording costs one slice, not the whole file. The
+/// slice reads only the requested range from disk.
+pub fn wave_slice(dir: &std::path::Path, samples: u64, start: u64, count: u64) -> R<Vec<u8>> {
+    use std::io::{Seek, SeekFrom, Write as _};
+    if count == 0 || count > MAX_PREVIEW_CHUNK_SAMPLES {
+        return Err("Preview chunk size out of range".into());
+    }
+    if start >= samples {
+        return Err("Preview chunk out of range".into());
+    }
+    let actual = count.min(samples - start);
+    let mut file = std::fs::File::open(dir.join("audio.asr.f32le")).map_err(err)?;
+    file.seek(SeekFrom::Start(
+        start.checked_mul(4).ok_or("Audio offset overflow")?,
+    ))
+    .map_err(err)?;
+    let mut out = Vec::with_capacity(44 + actual as usize * 2);
+    out.write_all(&wave_header(actual)?).map_err(err)?;
+    let mut remaining = actual;
+    while remaining > 0 {
+        let n = remaining.min(4096) as usize;
+        let block = crate::audio_spool::read_samples(&mut file, n)?;
+        let pcm: Vec<u8> = block
+            .into_iter()
+            .flat_map(|x| ((x.clamp(-1., 1.) * 32767.) as i16).to_le_bytes())
+            .collect();
+        out.write_all(&pcm).map_err(err)?;
+        remaining -= n as u64;
+    }
+    Ok(out)
+}
 pub fn stop_feedback(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if let Err(e) =
@@ -754,6 +855,62 @@ mod tests {
             .collect();
         // Only the requested prefix; out-of-range samples clamp.
         assert_eq!(pcm, vec![0, 16383, -16383, 32767]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    fn journal(dir: &std::path::Path, samples: &[f32]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let raw: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(dir.join("audio.asr.f32le"), raw).unwrap();
+    }
+    #[test]
+    fn preview_peaks_are_multiresolution_and_normalised() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        // 10 s: level bucket counts are 10 / 100 / 1000 by the PEAK_SPECS rule.
+        let mut samples = vec![0.0f32; 160_000];
+        samples[0] = 1.0;
+        samples[80_000] = 0.25;
+        journal(&dir, &samples);
+        let levels = preview_peaks(&dir, 160_000).unwrap();
+        assert_eq!(
+            levels.iter().map(|l| l.len()).collect::<Vec<_>>(),
+            vec![10, 100, 1000]
+        );
+        // Loudest bucket normalises to 255; the quarter-level bucket to half
+        // after the sqrt curve (sqrt(0.25) * 255, rounded).
+        assert_eq!(levels[0][0], 255);
+        assert_eq!(levels[0][5], 128);
+        assert_eq!(levels[2][0], 255);
+        assert_eq!(levels[2][500], 128);
+        assert!(levels.iter().flatten().filter(|&&b| b != 0).count() == 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn preview_peaks_silence_is_zero() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        journal(&dir, &vec![0.0f32; 16_000]);
+        let levels = preview_peaks(&dir, 16_000).unwrap();
+        assert_eq!(
+            levels.iter().map(|l| l.len()).collect::<Vec<_>>(),
+            vec![1, 10, 100]
+        );
+        assert!(levels.iter().flatten().all(|&b| b == 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn wave_slice_reads_only_the_requested_range() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        journal(&dir, &[0.0, 0.5, -0.5, 1.5, -2.0, 0.25]);
+        let wav = wave_slice(&dir, 6, 4, 10).unwrap();
+        assert_eq!(wav.len(), 44 + 4);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
+        let pcm: Vec<i16> = wav[44..]
+            .chunks(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(pcm, vec![-32767, 8191]);
+        assert!(wave_slice(&dir, 6, 6, 1).is_err());
+        assert!(wave_slice(&dir, 6, 0, 0).is_err());
+        assert!(wave_slice(&dir, 6, 0, MAX_PREVIEW_CHUNK_SAMPLES + 1).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
