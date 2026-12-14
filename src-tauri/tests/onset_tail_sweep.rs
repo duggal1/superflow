@@ -1,6 +1,6 @@
 //! Problem 1 onset/tail sweep against the REAL pinned Nemotron model.
 //!
-//! Model: `${SUPERFLOW_MODEL_DIR:-~/Library/Application Support/Superflow/Models/SherpaOnnx/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-80ms-int8-2026-06-11}`
+//! Model: `${SUPERFLOW_MODEL_DIR:-~/Library/Application Support/com.duggal.superflow/models}`
 //! (encoder/decoder/joiner.int8.onnx + tokens.txt). This test NEVER
 //! downloads anything and fails loudly if the model is missing.
 //!
@@ -56,7 +56,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const DEFAULT_MODEL_DIR: &str = "/Users/harshitduggal/Library/Application Support/Superflow/Models/SherpaOnnx/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-80ms-int8-2026-06-11";
+const DEFAULT_MODEL_DIR: &str = "/Users/harshitduggal/Library/Application Support/com.duggal.superflow/models";
 
 fn model_dir() -> PathBuf {
     std::env::var("SUPERFLOW_MODEL_DIR")

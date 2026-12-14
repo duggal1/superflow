@@ -27,7 +27,7 @@ use std::{
     process::Command,
 };
 
-const MODEL_DIR_DEFAULT: &str = "/Users/harshitduggal/Library/Application Support/Superflow/Models/SherpaOnnx/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-80ms-int8-2026-06-11";
+const MODEL_DIR_DEFAULT: &str = "/Users/harshitduggal/Library/Application Support/com.duggal.superflow/models";
 const SENTENCES: &[&str] = &[
     "The blue notebook is on the desk near the window.",
     "Please send the invoice to Maria before lunch tomorrow.",
