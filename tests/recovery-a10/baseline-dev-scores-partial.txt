@@ -1,0 +1,108 @@
+== pipe:auto final ==
+{
+ "set": "all arm=pipe:auto field=final",
+ "n_clips": 5,
+ "ref_words": 196,
+ "micro_wer": 1.1276,
+ "macro_wer": 1.1671,
+ "median_clip_wer": 1.4316,
+ "ins": 77,
+ "del": 2,
+ "sub": 142,
+ "empty": "0/5",
+ "failed": "0/5",
+ "first_word": "2/5",
+ "last_word": "1/5",
+ "script_flips": "3/5",
+ "numbers_kept": "0/0",
+ "negation_equal": "1/3",
+ "neg_tokens_ref/hyp": "7/4"
+}
+{"set": "stratum=loud", "n_clips": 2, "ref_words": 107, "micro_wer": 1.4393, "macro_wer": 1.4658, "median_clip_wer": 1.4658, "ins": 47, "del": 0, "sub": 107, "empty": "0/2", "failed": "0/2", "first_word": "0/2", "last_word": "0/2", "script_flips": "2/2", "numbers_kept": "0/0", "negation_equal": "0/2", "neg_tokens_ref/hyp": "3/0"}
+{"set": "stratum=noisy", "n_clips": 1, "ref_words": 68, "micro_wer": 0.4706, "macro_wer": 0.4706, "median_clip_wer": 0.4706, "ins": 11, "del": 2, "sub": 19, "empty": "0/1", "failed": "0/1", "first_word": "1/1", "last_word": "1/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "1/1", "neg_tokens_ref/hyp": "4/4"}
+{"set": "stratum=ordinary", "n_clips": 1, "ref_words": 15, "micro_wer": 2.2667, "macro_wer": 2.2667, "median_clip_wer": 2.2667, "ins": 19, "del": 0, "sub": 15, "empty": "0/1", "failed": "0/1", "first_word": "0/1", "last_word": "0/1", "script_flips": "1/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"set": "stratum=technical_hinglish", "n_clips": 1, "ref_words": 6, "micro_wer": 0.1667, "macro_wer": 0.1667, "median_clip_wer": 0.1667, "ins": 0, "del": 0, "sub": 1, "empty": "0/1", "failed": "0/1", "first_word": "1/1", "last_word": "0/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"asr_ms": {"n": 5, "median": 19850, "p95": 101132}}
+{"cleanup_ms": {"n": 5, "median": 2162, "p95": 2418}}
+{"scored": 5, "missing_from_manifest_rows": 15, "missing_qids": ["D06", "D07", "D08", "D09", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20"], "status_counts": {"ok": 5}, "fallback_groups_total": 3}
+== pipe:auto raw ==
+{
+ "set": "all arm=pipe:auto field=raw",
+ "n_clips": 5,
+ "ref_words": 196,
+ "micro_wer": 1.1327,
+ "macro_wer": 1.17,
+ "median_clip_wer": 1.4316,
+ "ins": 78,
+ "del": 2,
+ "sub": 142,
+ "empty": "0/5",
+ "failed": "0/5",
+ "first_word": "2/5",
+ "last_word": "1/5",
+ "script_flips": "3/5",
+ "numbers_kept": "0/0",
+ "negation_equal": "1/3",
+ "neg_tokens_ref/hyp": "7/4"
+}
+{"set": "stratum=loud", "n_clips": 2, "ref_words": 107, "micro_wer": 1.4393, "macro_wer": 1.4658, "median_clip_wer": 1.4658, "ins": 47, "del": 0, "sub": 107, "empty": "0/2", "failed": "0/2", "first_word": "0/2", "last_word": "0/2", "script_flips": "2/2", "numbers_kept": "0/0", "negation_equal": "0/2", "neg_tokens_ref/hyp": "3/0"}
+{"set": "stratum=noisy", "n_clips": 1, "ref_words": 68, "micro_wer": 0.4853, "macro_wer": 0.4853, "median_clip_wer": 0.4853, "ins": 12, "del": 2, "sub": 19, "empty": "0/1", "failed": "0/1", "first_word": "1/1", "last_word": "1/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "1/1", "neg_tokens_ref/hyp": "4/4"}
+{"set": "stratum=ordinary", "n_clips": 1, "ref_words": 15, "micro_wer": 2.2667, "macro_wer": 2.2667, "median_clip_wer": 2.2667, "ins": 19, "del": 0, "sub": 15, "empty": "0/1", "failed": "0/1", "first_word": "0/1", "last_word": "0/1", "script_flips": "1/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"set": "stratum=technical_hinglish", "n_clips": 1, "ref_words": 6, "micro_wer": 0.1667, "macro_wer": 0.1667, "median_clip_wer": 0.1667, "ins": 0, "del": 0, "sub": 1, "empty": "0/1", "failed": "0/1", "first_word": "1/1", "last_word": "0/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"asr_ms": {"n": 5, "median": 19850, "p95": 101132}}
+{"cleanup_ms": {"n": 5, "median": 2162, "p95": 2418}}
+{"scored": 5, "missing_from_manifest_rows": 15, "missing_qids": ["D06", "D07", "D08", "D09", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20"], "status_counts": {"ok": 5}, "fallback_groups_total": 3}
+== pipe:en final ==
+{
+ "set": "all arm=pipe:en field=final",
+ "n_clips": 5,
+ "ref_words": 196,
+ "micro_wer": 0.3622,
+ "macro_wer": 0.4034,
+ "median_clip_wer": 0.4706,
+ "ins": 35,
+ "del": 6,
+ "sub": 30,
+ "empty": "0/5",
+ "failed": "0/5",
+ "first_word": "3/5",
+ "last_word": "3/5",
+ "script_flips": "0/5",
+ "numbers_kept": "0/0",
+ "negation_equal": "2/3",
+ "neg_tokens_ref/hyp": "7/9"
+}
+{"set": "stratum=loud", "n_clips": 2, "ref_words": 107, "micro_wer": 0.2617, "macro_wer": 0.2566, "median_clip_wer": 0.2566, "ins": 19, "del": 2, "sub": 7, "empty": "0/2", "failed": "0/2", "first_word": "2/2", "last_word": "2/2", "script_flips": "0/2", "numbers_kept": "0/0", "negation_equal": "1/2", "neg_tokens_ref/hyp": "3/5"}
+{"set": "stratum=noisy", "n_clips": 1, "ref_words": 68, "micro_wer": 0.4706, "macro_wer": 0.4706, "median_clip_wer": 0.4706, "ins": 12, "del": 2, "sub": 18, "empty": "0/1", "failed": "0/1", "first_word": "1/1", "last_word": "1/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "1/1", "neg_tokens_ref/hyp": "4/4"}
+{"set": "stratum=ordinary", "n_clips": 1, "ref_words": 15, "micro_wer": 0.5333, "macro_wer": 0.5333, "median_clip_wer": 0.5333, "ins": 4, "del": 1, "sub": 3, "empty": "0/1", "failed": "0/1", "first_word": "0/1", "last_word": "0/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"set": "stratum=technical_hinglish", "n_clips": 1, "ref_words": 6, "micro_wer": 0.5, "macro_wer": 0.5, "median_clip_wer": 0.5, "ins": 0, "del": 1, "sub": 2, "empty": "0/1", "failed": "0/1", "first_word": "0/1", "last_word": "0/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"asr_ms": {"n": 5, "median": 18387, "p95": 151780}}
+{"cleanup_ms": {"n": 5, "median": 2366, "p95": 7214}}
+{"scored": 5, "missing_from_manifest_rows": 15, "missing_qids": ["D06", "D07", "D08", "D09", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20"], "status_counts": {"ok": 5}, "fallback_groups_total": 1}
+== pipe:en raw ==
+{
+ "set": "all arm=pipe:en field=raw",
+ "n_clips": 5,
+ "ref_words": 196,
+ "micro_wer": 0.352,
+ "macro_wer": 0.3767,
+ "median_clip_wer": 0.4,
+ "ins": 34,
+ "del": 6,
+ "sub": 29,
+ "empty": "0/5",
+ "failed": "0/5",
+ "first_word": "3/5",
+ "last_word": "3/5",
+ "script_flips": "0/5",
+ "numbers_kept": "0/0",
+ "negation_equal": "2/3",
+ "neg_tokens_ref/hyp": "7/9"
+}
+{"set": "stratum=loud", "n_clips": 2, "ref_words": 107, "micro_wer": 0.2617, "macro_wer": 0.2566, "median_clip_wer": 0.2566, "ins": 19, "del": 2, "sub": 7, "empty": "0/2", "failed": "0/2", "first_word": "2/2", "last_word": "2/2", "script_flips": "0/2", "numbers_kept": "0/0", "negation_equal": "1/2", "neg_tokens_ref/hyp": "3/5"}
+{"set": "stratum=noisy", "n_clips": 1, "ref_words": 68, "micro_wer": 0.4706, "macro_wer": 0.4706, "median_clip_wer": 0.4706, "ins": 12, "del": 2, "sub": 18, "empty": "0/1", "failed": "0/1", "first_word": "1/1", "last_word": "1/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "1/1", "neg_tokens_ref/hyp": "4/4"}
+{"set": "stratum=ordinary", "n_clips": 1, "ref_words": 15, "micro_wer": 0.4, "macro_wer": 0.4, "median_clip_wer": 0.4, "ins": 3, "del": 1, "sub": 2, "empty": "0/1", "failed": "0/1", "first_word": "0/1", "last_word": "0/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"set": "stratum=technical_hinglish", "n_clips": 1, "ref_words": 6, "micro_wer": 0.5, "macro_wer": 0.5, "median_clip_wer": 0.5, "ins": 0, "del": 1, "sub": 2, "empty": "0/1", "failed": "0/1", "first_word": "0/1", "last_word": "0/1", "script_flips": "0/1", "numbers_kept": "0/0", "negation_equal": "0/0", "neg_tokens_ref/hyp": "0/0"}
+{"asr_ms": {"n": 5, "median": 18387, "p95": 151780}}
+{"cleanup_ms": {"n": 5, "median": 2366, "p95": 7214}}
+{"scored": 5, "missing_from_manifest_rows": 15, "missing_qids": ["D06", "D07", "D08", "D09", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20"], "status_counts": {"ok": 5}, "fallback_groups_total": 1}
