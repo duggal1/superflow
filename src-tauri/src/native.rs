@@ -980,7 +980,9 @@ mod tests {
         assert_eq!(levels[0][5], 128);
         assert_eq!(levels[2][0], 255);
         assert_eq!(levels[2][500], 128);
-        assert!(levels.iter().flatten().filter(|&&b| b != 0).count() == 2);
+        // Exactly the two spike buckets are non-zero at every one of the
+        // three resolution levels (2 spikes x 3 levels).
+        assert_eq!(levels.iter().flatten().filter(|&&b| b != 0).count(), 6);
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
