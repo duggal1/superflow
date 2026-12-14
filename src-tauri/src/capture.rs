@@ -41,6 +41,25 @@ const MAX_RECORDING: Duration = Duration::from_secs(30 * 60);
 const IDLE_WAIT: Duration = Duration::from_millis(10);
 const JOURNAL_FAILED: &str = "Audio journal write failed; captured prefix retained";
 
+/// First live-session failure, in priority order. Pure so the precedence
+/// (and that a due-but-ok permission probe never masks an overrun) is
+/// unit-testable without a microphone.
+fn live_failure(
+    max_reached: bool,
+    permission_revoked: bool,
+    overrun: bool,
+) -> Option<&'static str> {
+    if max_reached {
+        Some("Recording reached the 30-minute limit; audio retained")
+    } else if permission_revoked {
+        Some("Recording permission changed; audio retained")
+    } else if overrun {
+        Some("Audio buffer overflow; captured prefix retained")
+    } else {
+        None
+    }
+}
+
 type StartedCb = Box<dyn FnOnce() + Send>;
 type LevelCb = Box<dyn FnMut(f32, u64) + Send>;
 
@@ -395,6 +414,11 @@ fn tap_loop(shared: Arc<Shared>) {
                             external,
                             lateness_ms: _,
                         } = session;
+                        // Session boundary: an overrun recorded while
+                        // idle (or by the previous session, whose flag
+                        // was never cleared) cost only pre-roll/that
+                        // session and must not fail this one.
+                        opened.overrun.store(false, Ordering::Relaxed);
                         live = Some(Live {
                             dir,
                             spool,
@@ -441,19 +465,21 @@ fn tap_loop(shared: Arc<Shared>) {
             if let Some(l) = live.as_mut()
                 && l.failure.is_none()
             {
-                if l.began.elapsed() >= MAX_RECORDING {
-                    l.failure =
-                        Some("Recording reached the 30-minute limit; audio retained".into());
-                } else if l.permission_check.elapsed() >= Duration::from_secs(1) {
+                // Independent checks: a due permission probe must not
+                // starve the overrun/limit checks for an iteration.
+                let mut permission_revoked = false;
+                if l.permission_check.elapsed() >= Duration::from_secs(1) {
                     l.permission_check = Instant::now();
-                    if crate::state(0) != "granted"
+                    permission_revoked = crate::state(0) != "granted"
                         || (l.external
-                            && (crate::state(1) != "granted" || crate::state(2) != "granted"))
-                    {
-                        l.failure = Some("Recording permission changed; audio retained".into());
-                    }
-                } else if opened.overrun.load(Ordering::Acquire) {
-                    l.failure = Some("Audio buffer overflow; captured prefix retained".into());
+                            && (crate::state(1) != "granted" || crate::state(2) != "granted"));
+                }
+                if let Some(reason) = live_failure(
+                    l.began.elapsed() >= MAX_RECORDING,
+                    permission_revoked,
+                    opened.overrun.load(Ordering::Acquire),
+                ) {
+                    l.failure = Some(reason.into());
                 }
             }
             block.clear();
@@ -467,10 +493,11 @@ fn tap_loop(shared: Arc<Shared>) {
                 match live.as_mut() {
                     Some(l) => {
                         let pts = l.seg_seconds + l.source_pos as f64 / opened.rate as f64;
-                        if l.spool
+                        let source_ok = l
+                            .spool
                             .append_source(&block, opened.rate as f64, pts)
-                            .is_err()
-                        {
+                            .is_ok();
+                        if !source_ok {
                             // Journal write failed; keep the session's
                             // failure sticky and drain what we can.
                             l.failure.get_or_insert_with(|| JOURNAL_FAILED.to_owned());
@@ -481,7 +508,11 @@ fn tap_loop(shared: Arc<Shared>) {
                             pipeline.process(&mut block, opened.rate as f64, &mut conditioned);
                         l.spool.set_clip_stats(pipeline.clip_stats());
                         l.last_active = reading.active;
-                        if l.spool.append_conditioned(&conditioned).is_err() {
+                        // Only journal conditioned samples whose source
+                        // packet landed (as the pre-roll path does), so
+                        // published samples stay reconstructable from
+                        // the source journal after a disk failure.
+                        if source_ok && l.spool.append_conditioned(&conditioned).is_err() {
                             l.failure.get_or_insert_with(|| JOURNAL_FAILED.to_owned());
                         }
                         if l.stop.load(Ordering::Acquire) {
@@ -580,6 +611,29 @@ mod tests {
         };
         shared.begin(&dir, session, || {}, |_, _| {}).unwrap();
         (dir, rx, done)
+    }
+
+    #[test]
+    fn live_failure_precedence_and_overrun_not_masked() {
+        assert_eq!(live_failure(false, false, false), None);
+        // Overrun is reported when the permission probe was due but OK
+        // (permission_revoked=false): the old else-if chain skipped it.
+        assert_eq!(
+            live_failure(false, false, true),
+            Some("Audio buffer overflow; captured prefix retained")
+        );
+        assert_eq!(
+            live_failure(false, true, true),
+            Some("Recording permission changed; audio retained")
+        );
+        assert_eq!(
+            live_failure(true, true, true),
+            Some("Recording reached the 30-minute limit; audio retained")
+        );
+        assert_eq!(
+            live_failure(true, false, false),
+            Some("Recording reached the 30-minute limit; audio retained")
+        );
     }
 
     #[test]
