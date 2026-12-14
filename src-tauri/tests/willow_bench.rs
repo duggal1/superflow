@@ -225,9 +225,20 @@ fn finalize(engine: &inference::Engine, raw: &str) -> (String, String, String, S
     if raw.trim().is_empty() {
         return ("no_speech".into(), String::new(), String::new(), String::new(), 0.);
     }
-    let clean = match engine.cleanup(raw) {
-        Ok(c) => c,
+    let outcome = match engine.cleanup_outcome(raw) {
+        Ok(o) => o,
         Err(e) => return ("cleanup_error".into(), e, String::new(), String::new(), t.elapsed().as_secs_f64() * 1000.),
+    };
+    let clean = outcome.text().to_owned();
+    let degraded_error = if outcome.is_degraded() {
+        format!(
+            "degraded: {} of {} groups unverified ({})",
+            outcome.degraded_groups(),
+            outcome.total_groups(),
+            outcome.reasons().join("; ")
+        )
+    } else {
+        String::new()
     };
     let ms = t.elapsed().as_secs_f64() * 1000.;
     if clean.trim().is_empty() {
@@ -237,7 +248,13 @@ fn finalize(engine: &inference::Engine, raw: &str) -> (String, String, String, S
         return ("no_speech".into(), String::new(), clean, String::new(), ms);
     }
     match normalization::basic(&clean, &[]) {
-        Ok(b) => ("ok".into(), String::new(), clean, normalization::format(&b), ms),
+        Ok(b) => (
+            if degraded_error.is_empty() { "ok".into() } else { "degraded".into() },
+            degraded_error,
+            clean,
+            normalization::format(&b),
+            ms,
+        ),
         Err(e) => ("normalize_error".into(), e, clean, String::new(), ms),
     }
 }
