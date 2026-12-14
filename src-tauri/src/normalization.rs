@@ -15,11 +15,19 @@ pub fn basic(raw: &str, dictionary: &[(String, String)]) -> R<String> {
         for (from, to) in dictionary {
             let re = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(from)))
                 .map_err(crate::storage::err)?;
+            let base = text.clone();
             text = re
-                .replace_all(&text, |_: &regex::Captures| to.clone())
+                .replace_all(&text, |c: &regex::Captures| {
+                    if preceded_by_hyphen_ident(&base, c.get(0).unwrap().start()) {
+                        c[0].to_owned()
+                    } else {
+                        to.clone()
+                    }
+                })
                 .into_owned();
         }
         let text = apply_catalog(&text)?;
+        let text = spoken_identifiers(&text);
         Ok(normalize_quantities(&text))
     };
     for m in protected.find_iter(raw) {
@@ -29,6 +37,41 @@ pub fn basic(raw: &str, dictionary: &[(String, String)]) -> R<String> {
     }
     out.push_str(&normalize(&raw[last..])?);
     Ok(out.trim().to_owned())
+}
+/// True when the match at `start` is the tail of a hyphenated identifier such
+/// as `src-tauri`, where a `\b` catalog/dictionary hit would mangle the name.
+fn preceded_by_hyphen_ident(s: &str, start: usize) -> bool {
+    let b = s.as_bytes();
+    start >= 2 && b[start - 1] == b'-' && (b[start - 2] as char).is_ascii_alphanumeric()
+}
+/// Spoken identifier forms ASR emits as separate words: "normalization dot rs"
+/// and "foo underscore bar". The right-hand side of `dot` must be a known file
+/// extension or TLD, so prose ("the dot product", "three dot five") is untouched.
+fn spoken_identifiers(text: &str) -> String {
+    static DOT: OnceLock<Regex> = OnceLock::new();
+    static UNDERSCORE: OnceLock<Regex> = OnceLock::new();
+    let dot = DOT.get_or_init(|| {
+        Regex::new(r"(?i)\b([A-Za-z][A-Za-z0-9_-]*)\s+dot\s+(rs|tsx|ts|jsx|js|mjs|cjs|json|toml|yaml|yml|md|txt|html|css|scss|py|swift|cpp|hpp|gguf|onnx|png|jpg|jpeg|svg|ico|lock|pdf|csv|log|sh|zsh|com|org|net|io|dev)\b").unwrap()
+    });
+    let text = dot
+        .replace_all(text, |c: &regex::Captures| format!("{}.{}", &c[1], &c[2]))
+        .into_owned();
+    let under = UNDERSCORE.get_or_init(|| {
+        Regex::new(r"(?i)\b([A-Za-z][A-Za-z0-9_]*)\s+underscore\s+([A-Za-z][A-Za-z0-9_]*)\b")
+            .unwrap()
+    });
+    // Repeat for chains: "a underscore b underscore c".
+    let mut text = text;
+    for _ in 0..3 {
+        let next = under
+            .replace_all(&text, |c: &regex::Captures| format!("{}_{}", &c[1], &c[2]))
+            .into_owned();
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text
 }
 fn cardinal(phrase: &str) -> Option<String> {
     let words = phrase
@@ -138,9 +181,95 @@ fn cardinal(phrase: &str) -> Option<String> {
 const PROTECTED: &str = r"(?s)\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60|https?://[^\s]+|(?:~/|/)[^\s]+";
 const NUM_WORD: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|million|crore|billion|trillion|and|point|oh)";
 const NUM_START: &str = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
+const UNIT_WORDS: &str = "frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|days?|weeks?|months?|years?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilos?|kilometers?|meters?|centimeters?|millimeters?|liters?|litres?|pounds?|miles?|feet|inches|inch|degrees?|watts?|volts?|gigahertz|ghz|mhz";
+fn unit_text(n: &str, u: &str) -> String {
+    match u {
+        "dollar" | "dollars" => format!("${n}"),
+        "euro" | "euros" => format!("€{n}"),
+        "rupee" | "rupees" => format!("₹{n}"),
+        "percent" | "per cent" => format!("{n}%"),
+        "fps" | "frames per second" => format!("{n} FPS"),
+        "gigabyte" | "gigabytes" | "gb" => format!("{n} GB"),
+        "megabyte" | "megabytes" | "mb" => format!("{n} MB"),
+        "kilobyte" | "kilobytes" | "kb" => format!("{n} KB"),
+        "terabyte" | "terabytes" | "tb" => format!("{n} TB"),
+        "ghz" | "gigahertz" => format!("{n} GHz"),
+        "mhz" => format!("{n} MHz"),
+        _ => format!("{n} {u}"),
+    }
+}
+fn ordinal_value(phrase: &str) -> Option<String> {
+    // Composite ordinals only ("twenty first" -> "21st"): a lone "first" or
+    // "second" is ordinary prose and stays. Stem + final-word value, except
+    // hundredth/thousandth which multiply the stem.
+    let words: Vec<&str> = phrase
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let last = words[words.len() - 1].to_lowercase();
+    let base: u64 = match last.as_str() {
+        "first" => 1,
+        "second" => 2,
+        "third" => 3,
+        "fourth" => 4,
+        "fifth" => 5,
+        "sixth" => 6,
+        "seventh" => 7,
+        "eighth" => 8,
+        "ninth" => 9,
+        "tenth" => 10,
+        "eleventh" => 11,
+        "twelfth" => 12,
+        "thirteenth" => 13,
+        "fourteenth" => 14,
+        "fifteenth" => 15,
+        "sixteenth" => 16,
+        "seventeenth" => 17,
+        "eighteenth" => 18,
+        "nineteenth" => 19,
+        "twentieth" => 20,
+        "thirtieth" => 30,
+        "fortieth" => 40,
+        "fiftieth" => 50,
+        "sixtieth" => 60,
+        "seventieth" => 70,
+        "eightieth" => 80,
+        "ninetieth" => 90,
+        "hundredth" => 100,
+        "thousandth" => 1000,
+        _ => return None,
+    };
+    let stem = cardinal(&words[..words.len() - 1].join(" ").to_lowercase())?
+        .parse::<u64>()
+        .ok()?;
+    let total = if base >= 100 {
+        stem * base
+    } else {
+        stem + base
+    };
+    let suffix = match total % 100 {
+        11..=13 => "th",
+        _ => match total % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        },
+    };
+    Some(format!("{total}{suffix}"))
+}
 fn normalize_quantities(text: &str) -> String {
     static Q: OnceLock<Regex> = OnceLock::new();
     static V: OnceLock<Regex> = OnceLock::new();
+    static AN: OnceLock<Regex> = OnceLock::new();
+    static MINUS: OnceLock<Regex> = OnceLock::new();
+    static BETWEEN: OnceLock<Regex> = OnceLock::new();
+    static DECIMAL: OnceLock<Regex> = OnceLock::new();
+    static ORDINAL: OnceLock<Regex> = OnceLock::new();
+    static DIGITS: OnceLock<Regex> = OnceLock::new();
     const N: &str = NUM_WORD;
     const START: &str = NUM_START;
     let pattern = || format!(r"{START}(?:[ -]+{N}){{0,18}}");
@@ -162,8 +291,33 @@ fn normalize_quantities(text: &str) -> String {
         })
         .into_owned();
     let text = text.as_str();
-    let q=Q.get_or_init(||Regex::new(&format!(r"(?i)\b({})(?:\s+to\s+({}))?\s+(frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|milliseconds?|ms|seconds?|minutes?|hours?|percent|per cent|dollars?|euros?|rupees?|kilograms?|kilometers?|meters?|watts?|volts?|gigahertz|ghz|mhz)\b",pattern(),pattern())).unwrap());
-    q
+    // "minus five degrees" must run before the general quantity pass, which
+    // would otherwise convert "five degrees" and strand the "minus".
+    let minus = MINUS.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)\b(?:minus|negative)\s+({})\s+({UNIT_WORDS})\b",
+            pattern()
+        ))
+        .unwrap()
+    });
+    let text = minus
+        .replace_all(text, |c: &regex::Captures| {
+            let Some(n) = cardinal(&c[1].to_lowercase()) else {
+                return c[0].to_owned();
+            };
+            format!("-{}", unit_text(&n, &c[2].to_lowercase()))
+        })
+        .into_owned();
+    let text = text.as_str();
+    let q = Q.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)\b({})(?:\s+to\s+({}))?\s+({UNIT_WORDS})\b",
+            pattern(),
+            pattern()
+        ))
+        .unwrap()
+    });
+    let text = q
         .replace_all(text, |c: &regex::Captures| {
             let Some(n) = cardinal(&c[1].to_lowercase()) else {
                 return c[0].to_owned();
@@ -176,21 +330,83 @@ fn normalize_quantities(text: &str) -> String {
             } else {
                 n
             };
-            let u = c[3].to_lowercase();
-            match u.as_str() {
-                "dollar" | "dollars" => format!("{}{}", "$", n),
-                "euro" | "euros" => format!("€{n}"),
-                "rupee" | "rupees" => format!("₹{n}"),
-                "percent" | "per cent" => format!("{n}%"),
-                "fps" | "frames per second" => format!("{n} FPS"),
-                "gigabyte" | "gigabytes" | "gb" => format!("{n} GB"),
-                "megabyte" | "megabytes" | "mb" => format!("{n} MB"),
-                "kilobyte" | "kilobytes" | "kb" => format!("{n} KB"),
-                "terabyte" | "terabytes" | "tb" => format!("{n} TB"),
-                "ghz" | "gigahertz" => format!("{n} GHz"),
-                "mhz" => format!("{n} MHz"),
-                _ => format!("{n} {u}"),
+            unit_text(&n, &c[3].to_lowercase())
+        })
+        .into_owned();
+    // "a hundred milliseconds", "an hour" quantities: leading article + scale.
+    let an = AN.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)\b(?:a|an)\s+((?:hundred|thousand|lakh|million|crore|billion|trillion)(?:[ -]+{N}){{0,17}})\s+({UNIT_WORDS})\b"
+        ))
+        .unwrap()
+    });
+    let text = an
+        .replace_all(&text, |c: &regex::Captures| {
+            let Some(n) = cardinal(&format!("one {}", c[1].to_lowercase())) else {
+                return c[0].to_owned();
+            };
+            unit_text(&n, &c[2].to_lowercase())
+        })
+        .into_owned();
+    // "between twenty and thirty milliseconds"
+    let between = BETWEEN.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)\bbetween\s+({})(?:\s+and\s+({}))\s+({UNIT_WORDS})\b",
+            pattern(),
+            pattern()
+        ))
+        .unwrap()
+    });
+    let text = between
+        .replace_all(&text, |c: &regex::Captures| {
+            let (Some(a), Some(b)) = (
+                cardinal(&c[1].to_lowercase()),
+                cardinal(&c[2].to_lowercase()),
+            ) else {
+                return c[0].to_owned();
+            };
+            unit_text(&format!("{a}–{b}"), &c[3].to_lowercase())
+        })
+        .into_owned();
+    // Bare decimals: a number phrase containing point/dot ("sixteen point
+    // five") is numeric by construction; prose has no other reading.
+    let decimal = DECIMAL.get_or_init(|| {
+        Regex::new(&format!(r"(?i)\b({START}(?:[ -]+(?:{N}|dot)){{0,18}})\b")).unwrap()
+    });
+    let text = decimal
+        .replace_all(&text, |c: &regex::Captures| {
+            let phrase = c[1].to_lowercase().replace(" dot ", " point ");
+            if !phrase.contains(" point") && !phrase.ends_with("point") {
+                return c[0].to_owned();
             }
+            match cardinal(&phrase) {
+                Some(n) if n.contains('.') => n,
+                _ => c[0].to_owned(),
+            }
+        })
+        .into_owned();
+    // Composite ordinals ("twenty first" -> "21st"). The phrase alphabet is
+    // number words plus ordinal words; ordinal_value validates the tail.
+    let ordinal = ORDINAL.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)\b({START}(?:[ -]+(?:{N}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth|fortieth|fiftieth|sixtieth|seventieth|eightieth|ninetieth|hundredth|thousandth)){{0,17}})\b"
+        ))
+        .unwrap()
+    });
+    let text = ordinal
+        .replace_all(&text, |c: &regex::Captures| {
+            ordinal_value(&c[1].to_lowercase()).unwrap_or_else(|| c[0].to_owned())
+        })
+        .into_owned();
+    // Digit inputs S1 already produced: canonical unit symbols/casing
+    // ("50 percent" -> "50%", "120 fps" -> "120 FPS", "15 dollars" -> "$15").
+    // The prefix group keeps an existing currency symbol from doubling.
+    let digits = DIGITS.get_or_init(|| {
+        Regex::new(r"(?i)(^|[^\d$€₹])(\d+(?:\.\d+)?)\s+(per cent|percent|frames per second|fps|gigabytes?|megabytes?|kilobytes?|terabytes?|gb|mb|kb|tb|gigahertz|ghz|mhz|dollars?|euros?|rupees?)\b").unwrap()
+    });
+    digits
+        .replace_all(&text, |c: &regex::Captures| {
+            format!("{}{}", &c[1], unit_text(&c[2], &c[3].to_lowercase()))
         })
         .into_owned()
 }
@@ -223,6 +439,9 @@ fn apply_catalog(text: &str) -> R<String> {
             .map_err(crate::storage::err)?;
     let replace = |s: &str| {
         re.replace_all(s, |c: &regex::Captures| {
+            if preceded_by_hyphen_ident(s, c.get(0).unwrap().start()) {
+                return c[0].to_owned();
+            }
             map.get(&c[0].to_lowercase())
                 .cloned()
                 .unwrap_or_else(|| c[0].to_owned())
@@ -239,11 +458,199 @@ fn apply_catalog(text: &str) -> R<String> {
     out.push_str(&replace(&text[last..]));
     Ok(out)
 }
+/// Deterministic final formatting. Intent-preserving by construction: it only
+/// changes whitespace, punctuation spacing, sentence-initial capitalization,
+/// the standalone pronoun, and a missing terminal period. Protected spans
+/// (code, URLs, paths) pass through byte-for-byte, and nothing is capitalized
+/// when the token looks like an identifier, domain, camelCase name, acronym
+/// with inner capitals, or a known abbreviation's continuation.
 pub fn format(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .trim()
-        .to_owned()
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let spans: Vec<(usize, usize)> = Regex::new(PROTECTED)
+        .map(|re| re.find_iter(&text).map(|m| (m.start(), m.end())).collect())
+        .unwrap_or_default();
+    let in_span = |pos: usize| spans.iter().any(|&(s, e)| s <= pos && pos < e);
+    // Previous word (letters and dots) ending at `end`, lowercased; used to
+    // keep "e.g. the" and "Dr. smith" from being treated as new sentences.
+    let prev_word = |s: &str, end: usize| -> String {
+        s[..end]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphabetic() || *c == '.')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>()
+            .to_lowercase()
+            .trim_matches('.')
+            .to_owned()
+    };
+    let abbrev_no_cap = |w: &str| {
+        matches!(
+            w,
+            "e.g" | "i.e" | "etc" | "vs" | "approx" | "dept" | "fig" | "no" | "vol" | "pp"
+        ) || w.len() == 1
+    };
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = String::new();
+    let mut cap_next = true;
+    let mut i = 0;
+    while i < chars.len() {
+        let (pos, c) = chars[i];
+        if in_span(pos) {
+            out.push(c);
+            cap_next = false;
+            i += 1;
+            continue;
+        }
+        // List marker at a line start: keep it, capitalize what follows.
+        if (out.is_empty() || out.ends_with('\n'))
+            && (c.is_ascii_digit() || matches!(c, '-' | '*' | '+'))
+        {
+            let mut j = i;
+            let mut marker = String::new();
+            if c.is_ascii_digit() {
+                while j < chars.len() && chars[j].1.is_ascii_digit() {
+                    marker.push(chars[j].1);
+                    j += 1;
+                }
+                if j < chars.len() && matches!(chars[j].1, '.' | ')') {
+                    marker.push(chars[j].1);
+                    j += 1;
+                } else {
+                    marker.clear();
+                }
+            } else {
+                marker.push(c);
+                j += 1;
+            }
+            if !marker.is_empty()
+                && j < chars.len()
+                && chars[j].1 == ' '
+                && chars.get(j + 1).is_some_and(|&(_, n)| !n.is_whitespace())
+            {
+                out.push_str(&marker);
+                out.push(' ');
+                cap_next = true;
+                i = j + 1;
+                continue;
+            }
+        }
+        match c {
+            '\n' => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                cap_next = true;
+            }
+            ' ' | '\t' => {
+                let next = chars.get(i + 1).map(|&(_, n)| n);
+                let punct_next = matches!(next, Some(',' | '.' | '!' | '?' | ';' | ':'));
+                if !out.is_empty() && !out.ends_with([' ', '\n']) && !punct_next {
+                    out.push(' ');
+                }
+            }
+            '.' | '!' | '?' => {
+                out.push(c);
+                // A boundary needs following whitespace; without it this is a
+                // decimal, domain, or filename ("example.com" must not become
+                // "example.Com").
+                let boundary = chars.get(i + 1).is_none_or(|&(_, n)| n.is_whitespace());
+                // An ellipsis run never clears the flag: "...and" still
+                // starts a sentence at the first letter.
+                let in_ellipsis = c == '.'
+                    && (chars.get(i + 1).is_some_and(|&(_, n)| n == '.')
+                        || (i > 0 && chars[i - 1].1 == '.'));
+                if !boundary && !in_ellipsis {
+                    cap_next = false;
+                } else if c == '.' && boundary {
+                    // The word before the dot decides: a single letter or a
+                    // known abbreviation is not a sentence end.
+                    let before = prev_word(&out, out.len() - 1);
+                    cap_next = !abbrev_no_cap(&before);
+                } else {
+                    cap_next = true;
+                }
+            }
+            '0'..='9' => {
+                out.push(c);
+                cap_next = false;
+            }
+            _ if c.is_alphabetic() => {
+                // Lookahead token: up to the next whitespace.
+                let mut tok = String::new();
+                let mut j = i;
+                while j < chars.len() && !chars[j].1.is_whitespace() {
+                    tok.push(chars[j].1);
+                    j += 1;
+                }
+                let mut emit = c;
+                let next = chars.get(i + 1).map(|&(_, n)| n);
+                // Standalone pronoun anywhere: `i`, `i'm`, `i'll`, ...
+                let standalone_i = c == 'i'
+                    && (i == 0 || !chars[i - 1].1.is_alphanumeric())
+                    && match next {
+                        None => true,
+                        Some(n) if n.is_whitespace() => true,
+                        Some(n) if matches!(n, ',' | '.' | '!' | '?' | ';' | ':') => n != '.',
+                        Some('\'') | Some('’') => matches!(
+                            chars.get(i + 2).map(|&(_, n)| n),
+                            Some('m') | Some('d') | Some('s') | Some('l') | Some('r')
+                        ),
+                        _ => false,
+                    };
+                if standalone_i {
+                    emit = 'I';
+                } else if cap_next && c.is_lowercase() {
+                    let inner_upper = tok.chars().skip(1).any(|x| x.is_uppercase());
+                    let identifierish = tok.contains(['.', '_', '(', '`'])
+                        || tok.chars().any(|x| x.is_ascii_digit());
+                    let title_abbrev = ["dr", "mr", "mrs", "ms", "prof", "sr", "jr", "e.g", "i.e"]
+                        .contains(&tok.trim_end_matches('.').to_lowercase().as_str());
+                    if !inner_upper && (!identifierish || title_abbrev) {
+                        if let Some(u) = c.to_uppercase().next() {
+                            emit = u;
+                        }
+                    }
+                }
+                out.push(emit);
+                cap_next = false;
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    let mut out = out.trim_end().to_owned();
+    // Terminal period for prose that ends mid-sentence. Skipped for lists,
+    // and when the final token is a path, URL, code span, or filename —
+    // appending there would corrupt the protected literal.
+    if out.chars().last().is_some_and(|c| c.is_alphanumeric()) {
+        let last = out.split_whitespace().last().unwrap_or("");
+        let has_list = out.lines().any(|l| {
+            Regex::new(r"^\s*(?:\d+[.)]|[-*+])\s").is_ok_and(|_| {
+                let t = l.trim_start();
+                let num = t.chars().take_while(|c| c.is_ascii_digit()).count();
+                (num > 0
+                    && matches!(t.chars().nth(num), Some('.' | ')'))
+                    && t.chars().nth(num + 1) == Some(' '))
+                    || (matches!(t.chars().next(), Some('-' | '*' | '+'))
+                        && t.chars().nth(1) == Some(' '))
+            })
+        });
+        let fileish = last.contains(['/', '`'])
+            || last.rsplit('.').next().is_some_and(|ext| {
+                (1..=8).contains(&ext.len())
+                    && ext.chars().all(|c| c.is_ascii_alphabetic())
+                    && last.contains('.')
+            });
+        if !has_list && !fileish {
+            out.push('.');
+        }
+    }
+    out
 }
 #[cfg(test)]
 pub fn inspect(input: &str, output: &str) -> R<String> {
@@ -394,6 +801,25 @@ pub fn inspect_s1(input: &str, output: &str) -> R<String> {
     if collect(input) != collect(&output) {
         return Err("S1-mini changed protected code, URL or path".into());
     }
+    // Bare filenames ("normalization.rs") are not backtick-protected, but
+    // changing one's extension or name is corruption. Loss-only, like the
+    // number guard below: S1 may add a filename, never alter or drop one.
+    let files = Regex::new(r"(?i)\b[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:rs|tsx|ts|jsx|js|mjs|cjs|json|toml|yaml|yml|md|txt|html|css|scss|py|swift|cpp|hpp|gguf|onnx|lock)\b")
+        .map_err(crate::storage::err)?;
+    let file_counts = |s: &str| {
+        let mut map = BTreeMap::new();
+        for m in files.find_iter(s) {
+            *map.entry(m.as_str().to_lowercase()).or_insert(0usize) += 1
+        }
+        map
+    };
+    let have_files = file_counts(&output);
+    if file_counts(input)
+        .iter()
+        .any(|(f, v)| have_files.get(f).copied().unwrap_or(0) < *v)
+    {
+        return Err("S1-mini changed a filename; original retained".into());
+    }
     let numbers = Regex::new(r"\b\d+(?:[.,]\d+)*\b").map_err(crate::storage::err)?;
     let correction=Regex::new(r"(?i)\b\d+(?:[.,]\d+)*\s*[,;]?\s*(?:no\s+sorry|no\s+wait|sorry|actually)\s*[,;]?\s*(\d+(?:[.,]\d+)*)\b").map_err(crate::storage::err)?;
     let corrected = correction.replace_all(input, "$1");
@@ -426,7 +852,8 @@ pub fn inspect_s1(input: &str, output: &str) -> R<String> {
             return Err("S1-mini changed a spoken number; original retained".into());
         }
     }
-    let retract = Regex::new(r"(?i)\bno\s+(?:sorry|wait)\b").map_err(crate::storage::err)?;
+    let retract =
+        Regex::new(r"(?i)\bno\s+(?:sorry|wait|actually)\b").map_err(crate::storage::err)?;
     let neg = Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b")
         .map_err(crate::storage::err)?;
     if neg.find_iter(&retract.replace_all(input, "")).count() != neg.find_iter(&output).count() {
@@ -565,7 +992,11 @@ pub fn cleanup_groups_by(
         let parts = total.div_ceil(max_units.max(1));
         let target = total.div_ceil(parts);
         let fits = |end: usize| measure(&input[start_abs..end]) <= max_units;
-        let mine: Vec<(usize, u8)> = cuts.iter().copied().filter(|&(i, _)| i > start_abs).collect();
+        let mine: Vec<(usize, u8)> = cuts
+            .iter()
+            .copied()
+            .filter(|&(i, _)| i > start_abs)
+            .collect();
         // Largest cut that still fits the bound (binary search: measure is monotone).
         let (mut lo, mut hi) = (0usize, mine.len());
         while lo < hi {
@@ -634,9 +1065,8 @@ pub fn group_text(raw: &str, cleaned: R<String>) -> String {
 fn spoken_numbers(s: &str, protect_only: bool) -> BTreeMap<String, usize> {
     static P: OnceLock<Regex> = OnceLock::new();
     static RETRACT: OnceLock<Regex> = OnceLock::new();
-    let p = P.get_or_init(|| {
-        Regex::new(&format!(r"(?i)\b{NUM_START}(?:[ -]+{NUM_WORD})*\b")).unwrap()
-    });
+    let p =
+        P.get_or_init(|| Regex::new(&format!(r"(?i)\b{NUM_START}(?:[ -]+{NUM_WORD})*\b")).unwrap());
     let retract = RETRACT.get_or_init(|| {
         Regex::new(r"(?i)^[\s,;]*(?:no\s+sorry|no\s+wait|sorry|actually|i\s+mean)[\s,;]*$").unwrap()
     });
@@ -658,7 +1088,11 @@ fn spoken_numbers(s: &str, protect_only: bool) -> BTreeMap<String, usize> {
             continue;
         };
         if protect_only {
-            let next = s[m.end()..].split_whitespace().next().unwrap_or("").to_lowercase();
+            let next = s[m.end()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
             let next = next.trim_matches(|c: char| !c.is_alphanumeric());
             let ordinal = next.ends_with("th") || ["first", "second", "third"].contains(&next);
             let retracted = found
@@ -672,6 +1106,248 @@ fn spoken_numbers(s: &str, protect_only: bool) -> BTreeMap<String, usize> {
         *out.entry(value).or_insert(0usize) += 1
     }
     out
+}
+
+#[cfg(test)]
+mod format_quality_tests {
+    use super::*;
+    fn fin(s: &str) -> String {
+        format(&basic(s, &[]).unwrap())
+    }
+    #[test]
+    fn punctuation_and_sentence_boundaries() {
+        let cases = [
+            ("hello world", "Hello world."),
+            ("hello world. this is next", "Hello world. This is next."),
+            (
+                "already done! another one? yes indeed",
+                "Already done! Another one? Yes indeed.",
+            ),
+            ("hello  world , again .", "Hello world, again."),
+            (
+                "dr. smith went home. then he left",
+                "Dr. Smith went home. Then he left.",
+            ),
+            (
+                "use e.g. the json format. i.e. structured",
+                "Use e.g. the JSON format. I.e. structured.",
+            ),
+            ("...and then we left", "...And then we left."),
+            ("\"quoted start\" she said", "\"Quoted start\" she said."),
+            ("3 blind mice ran away", "3 blind mice ran away."),
+            (
+                "i think i'm ready. i will go",
+                "I think I'm ready. I will go.",
+            ),
+            ("iPhone tips and API keys", "iPhone tips and API keys."),
+            ("format() the output now", "format() the output now."),
+            ("open /tmp/test/path.rs", "Open /tmp/test/path.rs"),
+            (
+                "check normalization.rs please",
+                "Check normalization.rs please.",
+            ),
+            (
+                "visit example.com or example.org today",
+                "Visit example.com or example.org today.",
+            ),
+            (
+                "see https://example.com/a?b=1 now",
+                "See https://example.com/a?b=1 now.",
+            ),
+            ("", ""),
+            ("um", "Um."),
+        ];
+        for (input, want) in cases {
+            assert_eq!(fin(input), want, "input: {input:?}");
+            assert_eq!(fin(&fin(input)), want, "idempotence: {input:?}");
+        }
+    }
+    #[test]
+    fn lists_are_preserved_not_punctuated() {
+        let cases = [
+            (
+                "1. first item\n2. second item",
+                "1. First item\n2. Second item",
+            ),
+            ("- bullet one\n- bullet two", "- Bullet one\n- Bullet two"),
+            ("1. Next.js 16.5\n2. 120 FPS", "1. Next.js 16.5\n2. 120 FPS"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(fin(input), want, "input: {input:?}");
+            assert_eq!(fin(&fin(input)), want, "idempotence: {input:?}");
+        }
+    }
+    #[test]
+    fn numbers_in_context() {
+        let cases = [
+            (
+                "the value is sixteen point five units",
+                "the value is 16.5 units",
+            ),
+            ("it is three dot five wide", "it is 3.5 wide"),
+            ("a hundred milliseconds passed", "100 milliseconds passed"),
+            ("a thousand dollars", "$1000"),
+            (
+                "between twenty and thirty milliseconds",
+                "20–30 milliseconds",
+            ),
+            ("minus five degrees outside", "-5 degrees outside"),
+            ("twenty five degrees", "25 degrees"),
+            ("she is twenty five years old", "she is 25 years old"),
+            ("two days ago", "2 days ago"),
+            (
+                "the result is 50 percent and 120 fps and 15 dollars",
+                "the result is 50% and 120 FPS and $15",
+            ),
+            ("the twenty first item", "the 21st item"),
+            ("one hundred twenty third", "123rd"),
+            ("twenty to thirty milliseconds", "20–30 milliseconds"),
+            ("fifteen dollars", "$15"),
+            ("i have one thing", "i have one thing"),
+            ("first open the file", "first open the file"),
+            ("one of the two options", "one of the two options"),
+            (
+                "in twenty twenty six we shipped",
+                "in twenty twenty six we shipped",
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(basic(input, &[]).unwrap(), want, "input: {input:?}");
+            let once = fin(input);
+            assert_eq!(fin(&once), once, "idempotence: {input:?}");
+        }
+    }
+    #[test]
+    fn spoken_identifiers_and_paths() {
+        let cases = [
+            (
+                "open the normalization dot rs file",
+                "open the normalization.rs file",
+            ),
+            ("visit example dot com", "visit example.com"),
+            ("the dot product of matrices", "the dot product of matrices"),
+            ("rename foo underscore bar to baz", "rename foo_bar to baz"),
+            ("a underscore b underscore c", "a_b_c"),
+            ("the src-tauri folder", "the src-tauri folder"),
+            ("the tauri app", "the Tauri app"),
+            (
+                "run `cargo test` in /home/user now",
+                "run `cargo test` in /home/user now",
+            ),
+            (
+                "check `next js` and next js here",
+                "check `next js` and Next.js here",
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(basic(input, &[]).unwrap(), want, "input: {input:?}");
+        }
+        // Hyphen guard is in the catalog path only on segments; /home/user is
+        // protected wholesale and stays exact.
+        assert_eq!(
+            basic("open /tmp/next js/path", &[]).unwrap(),
+            "open /tmp/next js/path"
+        );
+    }
+    #[test]
+    fn technical_names_from_vocab() {
+        let pairs = [
+            ("ui", "UI"),
+            ("ux", "UX"),
+            ("ios", "iOS"),
+            ("macos", "macOS"),
+            ("linux", "Linux"),
+            ("usb", "USB"),
+            ("deno", "Deno"),
+            ("babel", "Babel"),
+            ("vue", "Vue"),
+            ("jenkins", "Jenkins"),
+            ("opengl", "OpenGL"),
+            ("open gl", "OpenGL"),
+            ("ssl", "SSL"),
+            ("tls", "TLS"),
+            ("vpn", "VPN"),
+            ("wifi", "Wi-Fi"),
+            ("wi fi", "Wi-Fi"),
+            ("bluetooth", "Bluetooth"),
+            ("ascii", "ASCII"),
+            ("unicode", "Unicode"),
+            ("utf8", "UTF-8"),
+            ("utf 8", "UTF-8"),
+            ("base64", "Base64"),
+            ("md5", "MD5"),
+            ("sha256", "SHA-256"),
+            ("ram", "RAM"),
+            ("ssd", "SSD"),
+            ("nvme", "NVMe"),
+            ("http2", "HTTP/2"),
+            ("azure", "Azure"),
+            ("git", "Git"),
+            ("safari", "Safari"),
+            ("firefox", "Firefox"),
+            ("python", "Python"),
+            ("claude", "Claude"),
+            ("gemini", "Gemini"),
+        ];
+        for (spoken, want) in pairs {
+            let input = format!("the {spoken} thing");
+            assert_eq!(
+                basic(&input, &[]).unwrap(),
+                format!("the {want} thing"),
+                "input: {input:?}"
+            );
+        }
+        // Ambiguous everyday words are deliberately not catalog entries.
+        for input in ["go home and rest", "a notion of metal", "the prettier one"] {
+            assert_eq!(basic(input, &[]).unwrap(), input, "input: {input:?}");
+        }
+    }
+    #[test]
+    fn negation_survives_full_pipeline() {
+        for input in [
+            "do not deploy on friday",
+            "never run that command",
+            "cannot open the file without permission",
+            "neither option works nor does the other",
+            "don't remove the file in /home/user",
+        ] {
+            let out = fin(input);
+            let neg = |s: &str| {
+                Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n't\b")
+                    .unwrap()
+                    .find_iter(s)
+                    .count()
+            };
+            assert_eq!(neg(&out), neg(input), "input: {input:?} output: {out:?}");
+        }
+    }
+    #[test]
+    fn guard_adversarial_cases() {
+        // Filename changed or dropped: rejected. Added by S1: allowed.
+        assert!(inspect_s1("open normalization.rs now", "Open normalization.txt now.").is_err());
+        assert!(inspect_s1("open normalization.rs now", "Open the file now.").is_err());
+        assert_eq!(
+            inspect_s1(
+                "open the normalization rs file",
+                "Open normalization.rs please."
+            )
+            .unwrap(),
+            "Open normalization.rs please."
+        );
+        // Negation flips rejected in each spelling.
+        assert!(inspect_s1("i cannot run it", "I can run it.").is_err());
+        assert!(inspect_s1("open it without force", "Open it with force.").is_err());
+        // Spoken correction with "i mean" keeps only the corrected number.
+        assert_eq!(
+            inspect_s1("make it forty two i mean forty three", "Make it 43.").unwrap(),
+            "Make it 43."
+        );
+        // Protected literals exact through the full pipeline.
+        assert_eq!(
+            fin("run `rm -i` in /tmp/test now"),
+            "Run `rm -i` in /tmp/test now."
+        );
+    }
 }
 
 #[cfg(test)]

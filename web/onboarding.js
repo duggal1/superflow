@@ -60,7 +60,9 @@ export function permissionRows() {
           row.classList.add('just-granted');
         }
       }
-      const waiting = pendingPermission === key || watchKey === key;
+      // "Waiting…" only while the IPC itself is in flight. Once it settles the
+      // grant watch runs in the background and the button is a deliberate retry.
+      const waiting = pendingPermission === key;
       row.dataset.waiting = String(waiting && state !== 'granted');
       const text = waiting && state !== 'granted' ? 'Waiting…' : STATE_LABEL[state];
       if (action.textContent !== text) action.textContent = text;
@@ -120,28 +122,44 @@ export function setPermissionWatch(fast) {
   fastWatch = fast;
   call('watch_permissions', {fast}).catch(e => console.warn(formatError(e)));
 }
-async function request(key) {
-  if (busy || pendingPermission || !hasNative) return;
-  busy = true;
-  pendingPermission = key;
-  permissionNotice = '';
-  syncAll();
-  try {
-    await call('request_permission', {permission: key, settings: S.permissions[key] !== 'notDetermined'});
-    await refreshPermissions();
-    if (S.permissions[key] !== 'granted') {
-      pendingPermission = null;
-      watchPermission(key);
-      permissionNotice = `Turn on Superflow in System Settings › ${PERMISSIONS.find(([k]) => k === key)?.[1]}. This updates by itself.`;
-    }
-  } catch (e) {
-    pendingPermission = null;
-    permissionNotice = formatError(e);
-    toast(formatError(e), true);
-  } finally {
-    busy = false;
+// Backstop only: the native side bounds its own wait and normally settles in
+// well under a second. If the IPC ever hangs, pending state must still clear.
+const PERMISSION_REQUEST_TIMEOUT_MS = 10000;
+let permissionInFlight = null;   // {key, promise}; duplicate clicks join this flight
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(Error('Permission request timed out. Try again.')), ms))]);
+}
+function request(key) {
+  if (!hasNative) return Promise.resolve();
+  if (permissionInFlight) return permissionInFlight.promise;
+  if (busy) return Promise.resolve();
+  const promise = (async () => {
+    busy = true;
+    pendingPermission = key;
+    permissionNotice = '';
     syncAll();
-  }
+    try {
+      await withTimeout(call('request_permission', {permission: key, settings: S.permissions[key] !== 'notDetermined'}), PERMISSION_REQUEST_TIMEOUT_MS);
+      await refreshPermissions();
+      if (S.permissions[key] !== 'granted') {
+        pendingPermission = null;
+        watchPermission(key);
+        permissionNotice = `Turn on Superflow in System Settings › ${PERMISSIONS.find(([k]) => k === key)?.[1]}. This updates by itself.`;
+      }
+    } catch (e) {
+      pendingPermission = null;
+      if (watchKey === key) { watchKey = null; clearTimeout(watchTimer); }
+      permissionNotice = formatError(e);
+      toast(formatError(e), true);
+    } finally {
+      busy = false;
+      if (pendingPermission === key) pendingPermission = null;
+      if (permissionInFlight?.promise === promise) permissionInFlight = null;
+      syncAll();
+    }
+  })();
+  permissionInFlight = {key, promise};
+  return promise;
 }
 
 // ---------- steps ----------
@@ -444,4 +462,5 @@ if (hasNative) {
   call('setup_complete').then(done => { if (done) enterWorkspace(); }).catch(e => say(formatError(e)));
   call('sound_enabled').then(value => { S.soundEnabled = value !== false; setSound(S.soundEnabled); if (workspaceVisible()) workspacePermissions(); }).catch(e => console.warn(formatError(e)));
   call('sound_volume').then(v => { S.soundVolume = v; setVolume(v); if (workspaceVisible()) workspacePermissions(); }).catch(e => console.warn(formatError(e)));
+  call('asr_language').then(v => { S.asrLanguage = ['en', 'auto', 'hi', 'hinglish'].includes(v) ? v : 'en'; if (workspaceVisible()) workspacePermissions(); }).catch(e => console.warn(formatError(e)));
 }

@@ -10,6 +10,115 @@ const LEVEL_INTERVAL: Duration = Duration::from_millis(30);
 /// Download progress events are throttled to 10 Hz.
 const DOWNLOAD_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Bound on waiting for the capture tap to report a session result. The tap
+/// is normally already done when recognition has finished (its result is
+/// queued before `done` is set), and after a stop signal it only owes the
+/// post-roll hang (<=600 ms), a ring drain and a final sync — so 30 s never
+/// fires on a healthy tap. It exists so a wedged tap (sender alive, result
+/// never sent) fails the session visibly instead of blocking the single
+/// inference worker forever.
+const CAPTURE_RESULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Poll slice for capture waits, so cancellation is observed promptly
+/// instead of only at the deadline.
+const CAPTURE_WAIT_POLL: Duration = Duration::from_millis(25);
+
+/// Outcome of waiting for a capture result, distinguishing a wedged
+/// producer (timeout) and a user cancellation from a reported result.
+#[derive(Debug, PartialEq)]
+enum CaptureWait {
+    Reported(R<u64>),
+    TimedOut,
+    Cancelled,
+}
+
+/// Wait for the tap's result with a deadline and cancellation checks between
+/// poll slices. A producer that drops its sender without reporting is a
+/// reported Err, never a hang.
+fn wait_capture_result(
+    receiver: &mpsc::Receiver<R<u64>>,
+    timeout: Duration,
+    mut cancelled: impl FnMut() -> bool,
+) -> CaptureWait {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining.min(CAPTURE_WAIT_POLL)) {
+            Ok(result) => return CaptureWait::Reported(result),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return CaptureWait::Reported(Err(
+                    "Capture producer stopped without reporting a result".into(),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancelled() {
+                    return CaptureWait::Cancelled;
+                }
+                if Instant::now() >= deadline {
+                    return CaptureWait::TimedOut;
+                }
+            }
+        }
+    }
+}
+
+/// Whether semantic cleanup ran to completion for every group. A degraded
+/// verdict means at least one group kept its raw ASR text (see
+/// `inference::S1_FALLBACK_GROUPS`); that text must never be auto-inserted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanupVerdict {
+    Complete,
+    Degraded,
+}
+
+fn verdict_from_fallbacks(fallback_delta: usize) -> CleanupVerdict {
+    if fallback_delta == 0 {
+        CleanupVerdict::Complete
+    } else {
+        CleanupVerdict::Degraded
+    }
+}
+
+/// Error recorded when degraded cleanup blocks an auto-insertion. The raw
+/// transcript stays in history (copyable, recoverable); no final text is
+/// committed and nothing is posted.
+const DEGRADED_NOT_INSERTED: &str =
+    "Cleanup did not complete; unverified text was not inserted and the original is retained";
+
+/// Auto-insertion is only the External purpose, and only on a complete
+/// cleanup. Every other purpose never posts by construction.
+fn may_auto_insert(purpose: Purpose, verdict: CleanupVerdict) -> bool {
+    matches!(purpose, Purpose::External(_)) && verdict == CleanupVerdict::Complete
+}
+
+/// A job handler run under panic containment, distinguishing a handler that
+/// returned (Ok or session Err) from one that panicked.
+#[derive(Debug, PartialEq)]
+enum Guarded<T> {
+    Completed(R<T>),
+    Panicked(String),
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".into()
+    }
+}
+
+/// Run one inference-worker job so a Rust panic in the handler becomes a
+/// visible session failure instead of killing the worker thread silently.
+/// Native (FFI) aborts cannot be caught in-process; the supervised helper
+/// process in the recovery design is the fix for those.
+fn guard_job<T>(job: impl FnOnce() -> R<T>) -> Guarded<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(result) => Guarded::Completed(result),
+        Err(payload) => Guarded::Panicked(panic_message(&*payload)),
+    }
+}
+
 /// One structured timing line on stderr, e.g. for latency measurement.
 fn log_event(event: &str, session_id: &str, elapsed: Duration) {
     eprintln!(
@@ -489,10 +598,37 @@ impl Runtime {
     }
     fn work(&self, rx: mpsc::Receiver<Job>) {
         let mut engine: Option<Inference> = None;
+        // Readiness first: the boot Prepare job queued by Runtime::new must
+        // not wait behind the one-time legacy import. No Record job can be
+        // queued before Ready (start/recover both require it), so the
+        // import still runs before any recognition work is processed.
+        if let Ok(job) = rx.recv() {
+            self.handle_job(&mut engine, job);
+        }
         self.import_legacy_once();
         while let Ok(job) = rx.recv() {
-            match job {
-                Job::Prepare { install } => self.run_prepare(&mut engine, install),
+            self.handle_job(&mut engine, job);
+        }
+    }
+    fn handle_job(&self, engine: &mut Option<Inference>, job: Job) {
+        match job {
+                Job::Prepare { install } => {
+                    if let Guarded::Panicked(message) = guard_job(|| {
+                        self.run_prepare(engine, install);
+                        Ok(())
+                    }) {
+                        // Drop any partially loaded engine so the next
+                        // prepare reloads from clean state. The snapshot
+                        // must not keep claiming Ready from before the panic.
+                        *engine = None;
+                        self.update(|i| {
+                            i.snapshot.engine = Engine::Failed;
+                            i.snapshot.error = format!(
+                                "Inference worker panicked during model preparation ({message}); prepare the models again"
+                            );
+                        });
+                    }
+                }
                 Job::Record {
                     id,
                     dir,
@@ -502,21 +638,57 @@ impl Runtime {
                     purpose,
                 } => {
                     let mut capture_result = capture_result;
-                    let result = match engine.as_ref() {
-                        Some(e) => self.run_record(
-                            e,
-                            &id,
-                            &dir,
-                            &done,
-                            &mut capture_result,
-                            publication.as_ref(),
-                            purpose,
-                        ),
-                        None => Err("Models did not initialize".into()),
+                    let (result, panicked) = match engine.as_ref() {
+                        Some(e) => match guard_job(|| {
+                            self.run_record(
+                                e,
+                                &id,
+                                &dir,
+                                &done,
+                                &mut capture_result,
+                                publication.as_ref(),
+                                purpose,
+                            )
+                        }) {
+                            Guarded::Completed(result) => (result, None),
+                            Guarded::Panicked(message) => (
+                                Err(format!(
+                                    "Inference worker panicked: {message}; original retained"
+                                )),
+                                Some(message),
+                            ),
+                        },
+                        None => (Err("Models did not initialize".into()), None),
                     };
-                    self.finish_record(&id, result, capture_result);
+                    let session_error = result.as_ref().err().cloned();
+                    let finish_guarded = guard_job(|| {
+                        self.finish_record(&id, result, capture_result, &done);
+                        Ok(())
+                    });
+                    let panic_message = match (panicked, finish_guarded) {
+                        (Some(message), _) => Some(message),
+                        (None, Guarded::Panicked(message)) => Some(message),
+                        (None, Guarded::Completed(_)) => None,
+                    };
+                    if let Some(message) = panic_message {
+                        // The engine may be mid-stream in an unknown state;
+                        // drop it (releases the cleaner worker too) and say
+                        // so. Preparing again reloads from clean state.
+                        *engine = None;
+                        self.update(|i| {
+                            i.snapshot.engine = Engine::Failed;
+                            i.snapshot.error =
+                                match session_error.as_deref() {
+                                    Some(e) => format!(
+                                        "Inference worker panicked ({message}); prepare the models again. {e}"
+                                    ),
+                                    None => format!(
+                                        "Inference worker panicked ({message}); prepare the models again"
+                                    ),
+                                };
+                        });
+                    }
                 }
-            }
         }
     }
     /// The old Superflow 2 database lives outside this app's support
@@ -566,11 +738,6 @@ impl Runtime {
         match result {
             Ok(loaded) => {
                 *engine = loaded;
-                if engine.is_some()
-                    && let Err(e) = self.ensure_tap(false)
-                {
-                    eprintln!("Pre-roll tap: {e}")
-                }
                 let state = if engine.is_some() {
                     Engine::Ready
                 } else {
@@ -579,7 +746,14 @@ impl Runtime {
                 self.update(|i| {
                     i.snapshot.engine = state;
                     i.snapshot.error.clear()
-                })
+                });
+                // The pre-roll tap is optional at boot (start() forces it)
+                // and its startup must not delay the Ready snapshot.
+                if engine.is_some()
+                    && let Err(e) = self.ensure_tap(false)
+                {
+                    eprintln!("Pre-roll tap: {e}")
+                }
             }
             Err(e) => self.update(|i| {
                 i.snapshot.engine = Engine::Failed;
@@ -613,24 +787,49 @@ impl Runtime {
         };
         let recognize_started = Instant::now();
         let mut first_partial = true;
+        let language = crate::inference::AsrLanguage::parse(
+            self.store.setting("asr_language").ok().flatten().as_deref(),
+        );
         let recognition = match raw_from_history {
             Some(value) => Ok(value),
-            None => e.recognize(dir, done, publication, |partial, speech| {
-                if first_partial && !partial.trim().is_empty() {
-                    first_partial = false;
-                    log_event("asr_first_partial", id, recognize_started.elapsed());
-                }
-                self.update_session(id, |i| {
-                    i.snapshot.partial = partial;
-                    i.snapshot.speech = speech
+            None => {
+                e.recognize_with_language(language, dir, done, publication, |partial, speech| {
+                    if first_partial && !partial.trim().is_empty() {
+                        first_partial = false;
+                        log_event("asr_first_partial", id, recognize_started.elapsed());
+                    }
+                    self.update_session(id, |i| {
+                        i.snapshot.partial = partial;
+                        i.snapshot.speech = speech
+                    })
                 })
-            }),
+            }
         };
         if recognition.is_err() {
             self.stop_capture(id)
         }
+        // Bounded wait: a tap that hangs with its sender alive must fail
+        // this session, not wedge the only inference worker. Cancellation
+        // (Escape) is observed between poll slices and handled by the
+        // accept_capture check below, exactly as a reported result was.
         let capture_status = match capture_result.take() {
-            Some(receiver) => receiver.recv().map_err(err)?,
+            Some(receiver) => {
+                match wait_capture_result(&receiver, CAPTURE_RESULT_TIMEOUT, || {
+                    self.inner
+                        .lock()
+                        .map(|i| i.cancelled.contains(id))
+                        .unwrap_or(false)
+                }) {
+                    CaptureWait::Reported(result) => result,
+                    CaptureWait::TimedOut => Err(format!(
+                        "Capture did not finish within {}s; captured audio prefix retained",
+                        CAPTURE_RESULT_TIMEOUT.as_secs()
+                    )),
+                    CaptureWait::Cancelled => {
+                        Err("Recording cancelled before capture finished".into())
+                    }
+                }
+            }
             None => Ok(0),
         };
         if !self.inner.lock().map_err(err)?.accept_capture(id) {
@@ -650,13 +849,23 @@ impl Runtime {
             i.snapshot.partial = raw.clone()
         });
         // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
+        // Cleanup is serialized on this worker, so the fallback-counter delta
+        // around the call is the exact count of groups that kept raw text.
+        // (Agent 04's typed cleanup outcome replaces this delta; see ledger.)
+        let fallbacks_before = crate::inference::S1_FALLBACK_GROUPS.load(Ordering::Relaxed);
         let cleanup_start = Instant::now();
-        let clean = if raw.trim().is_empty() {
-            String::new()
+        let outcome = if raw.trim().is_empty() {
+            None
         } else {
-            e.cleanup(&raw)?
+            Some(e.cleanup_outcome(&raw)?)
         };
+        let verdict = verdict_from_fallbacks(
+            crate::inference::S1_FALLBACK_GROUPS
+                .load(Ordering::Relaxed)
+                .saturating_sub(fallbacks_before),
+        );
         log_event("s1_cleanup", id, cleanup_start.elapsed());
+        let clean = outcome.as_ref().map_or("", |o| o.text());
         if clean.trim().is_empty() {
             if !raw.trim().is_empty() && !normalization::filler_only(&raw) {
                 return Err(
@@ -667,8 +876,42 @@ impl Runtime {
             self.update_session(id, |i| i.snapshot.insertion = "no_speech".into());
             return Ok(String::new());
         }
+        // Never auto-insert unverified cleanup. Fail before committing final
+        // text: raw stays in history (copyable, explicitly recoverable) and
+        // the storage guards keep this session un-postable. Non-External
+        // purposes never insert, so they keep their existing save behavior.
+        if matches!(purpose, Purpose::External(_)) && !may_auto_insert(purpose, verdict) {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "cleanup_degraded_no_insert",
+                    "session_id": id,
+                })
+            );
+            return Err(DEGRADED_NOT_INSERTED.into());
+        }
         let final_text =
-            normalization::format(&normalization::basic(&clean, &self.store.dictionary()?)?);
+            normalization::format(&normalization::basic(clean, &self.store.dictionary()?)?);
+        // Degraded cleanup is never auto-inserted (release contract). FLAGGED
+        // a04->a07 minimal gate: a07 owns session.rs; drop/replace freely if
+        // a07's own gate lands instead. Recovery keeps final_text empty so the
+        // session stays recoverable; other purposes persist the partially
+        // cleaned text (raw stays in raw_text) for manual copy, then fail.
+        if let Some(outcome) = &outcome
+            && outcome.is_degraded()
+        {
+            let reason = format!(
+                "S1-mini cleanup degraded: {} of {} groups unverified ({}); nothing was inserted",
+                outcome.degraded_groups(),
+                outcome.total_groups(),
+                outcome.reasons().join("; ")
+            );
+            if matches!(purpose, Purpose::Recovery) {
+                return Err(reason);
+            }
+            self.store.final_text(id, &final_text)?;
+            return Err(reason);
+        }
         self.store.final_text(id, &final_text)?;
         self.update_session(id, |i| {
             i.snapshot.phase = Phase::Inserting;
@@ -700,16 +943,39 @@ impl Runtime {
         id: &str,
         result: R<String>,
         mut capture_result: Option<mpsc::Receiver<R<u64>>>,
+        done: &Arc<AtomicBool>,
     ) {
+        let mut capture_unfinished = false;
         if result.is_err() {
             self.stop_capture(id);
             if let Some(receiver) = capture_result.take() {
-                // Wait for the tap to final-sync so the journal is complete
-                // before the failure is recorded.
-                let _ = receiver.recv();
+                // Wait (bounded) for the tap to final-sync so the journal is
+                // complete before the failure is recorded. A wedged tap must
+                // not wedge the worker here either; `capture_unfinished`
+                // keeps the cancelled-session cleanup below from racing it.
+                match wait_capture_result(&receiver, CAPTURE_RESULT_TIMEOUT, || {
+                    self.inner
+                        .lock()
+                        .map(|i| i.cancelled.contains(id))
+                        .unwrap_or(false)
+                }) {
+                    CaptureWait::Reported(_) => {}
+                    CaptureWait::TimedOut | CaptureWait::Cancelled => {
+                        capture_unfinished = true;
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "capture_result_wait_unfinished",
+                                "session_id": id,
+                            })
+                        );
+                    }
+                }
             }
         }
-        // The tap has closed its files. A new session may already own the UI.
+        // Normally the tap has closed its files here; on a capture-wait
+        // timeout it may still own them (handled below). A new session may
+        // already own the UI.
         let cancelled = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
@@ -718,7 +984,21 @@ impl Runtime {
             inner.cancelled.remove(id)
         };
         if cancelled {
-            if let Err(e) = std::fs::remove_dir_all(self.root.join("sessions").join(id)) {
+            let dir = self.root.join("sessions").join(id);
+            if capture_unfinished {
+                // The tap may still own the journal (its result never came).
+                // Removing the directory now would race its final sync, so a
+                // detached cleanup waits for the tap's done flag (bounded)
+                // and only then discards the audio.
+                let done = done.clone();
+                thread::spawn(move || {
+                    let deadline = Instant::now() + Duration::from_secs(120);
+                    while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    let _ = std::fs::remove_dir_all(dir);
+                });
+            } else if let Err(e) = std::fs::remove_dir_all(dir) {
                 self.report_error(format!("Could not discard recording audio: {e}"));
             }
             return;
@@ -896,6 +1176,149 @@ mod tests {
             (MILESTONE, 5000.)
         );
         assert_eq!(snap(Phase::Failed, "", None).notch().0, NEEDS_YOU);
+    }
+
+    #[test]
+    fn capture_wait_returns_the_producers_result() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Ok(16_000)).unwrap();
+        match wait_capture_result(&rx, Duration::from_secs(5), || false) {
+            CaptureWait::Reported(Ok(16_000)) => {}
+            other => panic!("unexpected capture wait outcome: {other:?}"),
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Err("journal failed".to_string())).unwrap();
+        match wait_capture_result(&rx, Duration::from_secs(5), || false) {
+            CaptureWait::Reported(Err(e)) => assert_eq!(e, "journal failed"),
+            other => panic!("unexpected capture wait outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capture_wait_times_out_when_the_producer_hangs() {
+        // The sender stays alive but never sends: the tap-thread hang mode
+        // that blocked the inference worker forever with a bare recv().
+        let (_tx, rx) = mpsc::sync_channel::<R<u64>>(1);
+        let started = Instant::now();
+        let outcome = wait_capture_result(&rx, Duration::from_millis(60), || false);
+        assert_eq!(outcome, CaptureWait::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "bounded wait took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn capture_wait_reports_a_dead_producer_without_hanging() {
+        let (tx, rx) = mpsc::sync_channel::<R<u64>>(1);
+        drop(tx);
+        match wait_capture_result(&rx, Duration::from_secs(5), || false) {
+            CaptureWait::Reported(Err(e)) => {
+                assert!(e.contains("stopped without reporting"), "got: {e}")
+            }
+            other => panic!("unexpected capture wait outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capture_wait_observes_cancellation_promptly() {
+        let (_tx, rx) = mpsc::sync_channel::<R<u64>>(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            flag.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        let outcome = wait_capture_result(&rx, Duration::from_secs(30), || {
+            cancelled.load(Ordering::Acquire)
+        });
+        assert_eq!(outcome, CaptureWait::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancellation took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn capture_wait_prefers_an_already_queued_result_over_cancellation() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Ok(42)).unwrap();
+        match wait_capture_result(&rx, Duration::from_millis(60), || true) {
+            CaptureWait::Reported(Ok(42)) => {}
+            other => panic!("unexpected capture wait outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn degraded_cleanup_never_auto_inserts() {
+        assert_eq!(verdict_from_fallbacks(0), CleanupVerdict::Complete);
+        assert_eq!(verdict_from_fallbacks(1), CleanupVerdict::Degraded);
+        assert_eq!(verdict_from_fallbacks(48), CleanupVerdict::Degraded);
+        // External dictation is the only auto-insertion path.
+        assert!(may_auto_insert(
+            Purpose::External(7),
+            CleanupVerdict::Complete
+        ));
+        assert!(!may_auto_insert(
+            Purpose::External(7),
+            CleanupVerdict::Degraded
+        ));
+        for purpose in [Purpose::Practice, Purpose::Local, Purpose::Recovery] {
+            assert!(!may_auto_insert(purpose, CleanupVerdict::Complete));
+            assert!(!may_auto_insert(purpose, CleanupVerdict::Degraded));
+        }
+    }
+
+    #[test]
+    fn job_guard_contains_a_panic_as_a_session_error() {
+        match guard_job(|| Ok::<u32, String>(7)) {
+            Guarded::Completed(Ok(7)) => {}
+            other => panic!("unexpected guard outcome: {other:?}"),
+        }
+        match guard_job(|| Err::<u32, String>("nope".into())) {
+            Guarded::Completed(Err(e)) => assert_eq!(e, "nope"),
+            other => panic!("unexpected guard outcome: {other:?}"),
+        }
+        match guard_job::<u32>(|| panic!("boom in worker")) {
+            Guarded::Panicked(message) => {
+                assert!(message.contains("boom in worker"), "got: {message}")
+            }
+            other => panic!("unexpected guard outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn torn_conditioned_journal_fails_checkpoint_and_raw_replay_recovers() {
+        // Fault leg: the conditioned file is torn after a durable sync while
+        // the raw source journal is intact. checkpoint() must refuse the
+        // torn journal (never invent samples) and reconstruct() — the
+        // recovery path run_record uses when raw_text is empty — must rebuild
+        // the same durable prefix from raw packets.
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        {
+            let mut spool = crate::audio_spool::Spool::create(&dir).unwrap();
+            let data = vec![0.01f32; 4800];
+            spool.append(&data, 48_000., 0., &data[..1600]).unwrap();
+            spool.sync(&dir).unwrap();
+        }
+        assert_eq!(crate::audio_spool::checkpoint(&dir).unwrap(), 1600);
+        // Tear the conditioned tail: chop two bytes off the last float.
+        let pcm = dir.join("audio.asr.f32le");
+        let len = std::fs::metadata(&pcm).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pcm)
+            .unwrap()
+            .set_len(len - 2)
+            .unwrap();
+        assert!(crate::audio_spool::checkpoint(&dir).is_err());
+        assert_eq!(crate::audio_spool::reconstruct(&dir).unwrap(), 1600);
+        assert_eq!(crate::audio_spool::checkpoint(&dir).unwrap(), 1600);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

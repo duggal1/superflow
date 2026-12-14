@@ -14,7 +14,7 @@ let page = 'Dashboard', settingsTab = 'General';
 let sidebarField = null, liveMeter = null, previews = [];
 let overview = null, historyRows = [], historyQuery = '', historyDone = false, historyLoading = false, historyGen = 0;
 let expandedId = null, focusId = null, observer = null;
-let permissionSync = null, handsSync = null, soundSync = null;
+let permissionSync = null, handsSync = null, soundSync = null, languageSync = null;
 
 export const workspaceVisible = () => S.view === 'workspace' && !$('workspace').hidden;
 
@@ -108,7 +108,7 @@ function teardownPage() {
   previews = [];
   observer?.disconnect();
   observer = null;
-  permissionSync = handsSync = soundSync = null;
+  permissionSync = handsSync = soundSync = languageSync = null;
   stopAllAudio();
 }
 function pageHead(title, subtitle, aside) {
@@ -642,7 +642,11 @@ function renderSettings(main) {
     handsSync = hands.sync;
     const shortcut = el('div', '', 'setting-row');
     shortcut.append(el('span', 'Shortcut', 'setting-name'), keycaps());
-    main.append(group('Dictation', shortcut, hands.node));
+    const languageRow = el('div', '', 'setting-row');
+    const languagePicker = picker({label: 'Dictation language', value: S.asrLanguage, options: [{id: 'en', label: 'English'}, {id: 'auto', label: 'Auto-detect'}, {id: 'hi', label: 'Hindi'}, {id: 'hinglish', label: 'Hinglish'}], onChange: async id => { try { S.asrLanguage = await call('set_asr_language', {language: id}); } catch (e) { toast(formatError(e), true); } }});
+    languageRow.append(el('span', 'Dictation language', 'setting-name'), languagePicker);
+    languageSync = () => { /* picker reflects S.asrLanguage at render; boot load precedes Settings */ };
+    main.append(group('Dictation', shortcut, hands.node, languageRow));
     main.append(soundGroup());
     void ctx.refreshPermissions();
   } else ctx.setPermissionWatch(false);
@@ -786,6 +790,7 @@ export function workspacePermissions() {
   permissionSync?.();
   handsSync?.();
   soundSync?.();
+  languageSync?.();
   syncSidebar();
   syncLive();
 }

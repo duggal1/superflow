@@ -118,7 +118,10 @@ impl Store {
         Ok(())
     }
     pub fn final_text(&self, id: &str, text: &str) -> R<()> {
-        let n=self.conn()?.execute("UPDATE sessions SET final_text=?2,status='inserting' WHERE id=?1 AND final_text=''",params![id,text]).map_err(err)?;
+        // Only a session still being processed may commit final text. This
+        // refuses to resurrect failed/interrupted/complete rows into
+        // 'inserting' (the degraded-cleanup failure path relies on it).
+        let n=self.conn()?.execute("UPDATE sessions SET final_text=?2,status='inserting' WHERE id=?1 AND final_text='' AND status='processing'",params![id,text]).map_err(err)?;
         if n != 1 {
             return Err("Final text was already committed".into());
         }
@@ -525,6 +528,87 @@ mod practice_history_tests {
         assert!(s.history(0, "").unwrap().is_empty());
         assert!(s.history(0, "sample").unwrap().is_empty());
         assert_eq!(s.stats().unwrap().0, 0);
+        drop(s);
+        fs::remove_dir_all(p).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod insertion_contract_tests {
+    use super::*;
+    fn inserting(s: &Store, id: &str) {
+        s.begin(id).unwrap();
+        s.raw(id, "hello world", 16000).unwrap();
+        s.final_text(id, "Hello world.").unwrap();
+    }
+    #[test]
+    fn posting_finish_and_final_text_are_each_write_once() {
+        let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let s = Store::open(&p).unwrap();
+        inserting(&s, "x");
+        // Final text cannot be rewritten once committed.
+        assert!(s.final_text("x", "Other.").is_err());
+        assert_eq!(s.get_entry("x").unwrap().final_text, "Hello world.");
+        // Exactly one posting transition; finish closes the session once.
+        s.posting("x").unwrap();
+        assert!(s.posting("x").is_err());
+        s.finish("x", "confirmed").unwrap();
+        assert!(s.posting("x").is_err());
+        assert!(s.finish("x", "confirmed").is_err());
+        assert!(s.final_text("x", "Again.").is_err());
+        assert_eq!(s.get_entry("x").unwrap().insertion_status, "confirmed");
+        drop(s);
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn concurrent_posting_attempts_win_exactly_once() {
+        let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let s = std::sync::Arc::new(Store::open(&p).unwrap());
+        inserting(&s, "race");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let s = s.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    s.posting("race").is_ok()
+                })
+            })
+            .collect();
+        let wins = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|won| *won)
+            .count();
+        assert_eq!(wins, 1, "posting must be claimed exactly once");
+        drop(s);
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn degraded_failure_stays_recoverable_and_cannot_post() {
+        // The session shape the degraded-cleanup gate produces: raw retained,
+        // no final text, insertion_status still 'none'. Explicit recovery may
+        // re-run cleanup; automatic posting must be impossible.
+        let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let s = Store::open(&p).unwrap();
+        s.begin("d").unwrap();
+        s.raw("d", "raw words", 16000).unwrap();
+        s.fail(
+            "d",
+            "Cleanup did not complete; unverified text was not inserted",
+        )
+        .unwrap();
+        assert!(s.recoverable("d").unwrap());
+        assert!(s.final_text("d", "late text").is_err());
+        assert!(s.posting("d").is_err());
+        assert!(s.finish("d", "confirmed").is_err());
+        assert!(s.finish_empty("d").is_err());
+        let row = s.get_entry("d").unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.raw_text, "raw words");
+        assert!(row.final_text.is_empty());
+        assert_eq!(row.insertion_status, "none");
         drop(s);
         fs::remove_dir_all(p).unwrap();
     }

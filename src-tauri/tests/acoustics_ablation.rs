@@ -13,7 +13,7 @@ use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const DEFAULT_MODEL_DIR: &str = "/Users/harshitduggal/Library/Application Support/Superflow/Models/SherpaOnnx/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-80ms-int8-2026-06-11";
+const DEFAULT_MODEL_DIR: &str = "/Users/harshitduggal/Library/Application Support/com.duggal.superflow/models";
 const SRC_RATE: usize = 48000;
 const SENTENCES: &[(&str, &str)] = &[
     (

@@ -96,7 +96,15 @@ fn production_models_execute() {
         ("do not deploy this change", "deploy"),
     ] {
         let start = Instant::now();
-        let result = engine.cleanup(input).expect("S1-mini real inference");
+        let outcome = engine
+            .cleanup_outcome(input)
+            .expect("S1-mini real inference");
+        assert!(
+            !outcome.is_degraded(),
+            "S1 fixture case degraded: {}",
+            outcome.reasons().join("; ")
+        );
+        let result = outcome.text().to_string();
         println!("s1_case_ms={}", start.elapsed().as_millis());
         if expected.is_empty() {
             assert!(result.is_empty(), "filler should produce no text")
@@ -149,6 +157,13 @@ fn production_models_execute() {
     for word in ["blue", "desk"] {
         assert!(raw.contains(word), "ASR fixture missing {word}: {raw}")
     }
-    let clean = engine.cleanup(&raw).expect("real S1-mini after ASR");
-    assert!(clean.to_lowercase().contains("desk"));
+    let outcome = engine
+        .cleanup_outcome(&raw)
+        .expect("real S1-mini after ASR");
+    assert!(
+        !outcome.is_degraded(),
+        "S1 replay degraded: {}",
+        outcome.reasons().join("; ")
+    );
+    assert!(outcome.text().to_lowercase().contains("desk"));
 }
