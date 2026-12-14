@@ -663,12 +663,13 @@ impl Runtime {
         });
         // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
         let cleanup_start = Instant::now();
-        let clean = if raw.trim().is_empty() {
-            String::new()
+        let outcome = if raw.trim().is_empty() {
+            None
         } else {
-            e.cleanup(&raw)?
+            Some(e.cleanup_outcome(&raw)?)
         };
         log_event("s1_cleanup", id, cleanup_start.elapsed());
+        let clean = outcome.as_ref().map_or("", |o| o.text());
         if clean.trim().is_empty() {
             if !raw.trim().is_empty() && !normalization::filler_only(&raw) {
                 return Err(
@@ -680,7 +681,27 @@ impl Runtime {
             return Ok(String::new());
         }
         let final_text =
-            normalization::format(&normalization::basic(&clean, &self.store.dictionary()?)?);
+            normalization::format(&normalization::basic(clean, &self.store.dictionary()?)?);
+        // Degraded cleanup is never auto-inserted (release contract). FLAGGED
+        // a04->a07 minimal gate: a07 owns session.rs; drop/replace freely if
+        // a07's own gate lands instead. Recovery keeps final_text empty so the
+        // session stays recoverable; other purposes persist the partially
+        // cleaned text (raw stays in raw_text) for manual copy, then fail.
+        if let Some(outcome) = &outcome
+            && outcome.is_degraded()
+        {
+            let reason = format!(
+                "S1-mini cleanup degraded: {} of {} groups unverified ({}); nothing was inserted",
+                outcome.degraded_groups(),
+                outcome.total_groups(),
+                outcome.reasons().join("; ")
+            );
+            if matches!(purpose, Purpose::Recovery) {
+                return Err(reason);
+            }
+            self.store.final_text(id, &final_text)?;
+            return Err(reason);
+        }
         self.store.final_text(id, &final_text)?;
         self.update_session(id, |i| {
             i.snapshot.phase = Phase::Inserting;

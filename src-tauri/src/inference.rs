@@ -28,6 +28,75 @@ const GROUP_TOKENS: usize = 160;
 /// Cleanup groups that kept raw ASR text because S1 failed or was rejected
 /// (diagnostics; also read by the benchmark harness).
 pub static S1_FALLBACK_GROUPS: AtomicUsize = AtomicUsize::new(0);
+/// Typed result of one S1-mini cleanup pass over a whole dictation.
+///
+/// `Complete` means every cleanup group passed `normalization::inspect_s1`
+/// on its whole group text. `Degraded` means at least one group failed or was
+/// rejected (after split-retry); `text` is the partially cleaned join (failed
+/// groups keep their own raw ASR text, never dropped) and MUST NOT be
+/// auto-inserted: the session gate persists it for manual copy/recovery only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanupOutcome {
+    Complete {
+        text: String,
+        total_groups: usize,
+    },
+    Degraded {
+        text: String,
+        degraded_groups: usize,
+        total_groups: usize,
+        reasons: Vec<String>,
+    },
+}
+impl CleanupOutcome {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Complete { text, .. } | Self::Degraded { text, .. } => text,
+        }
+    }
+    pub fn is_degraded(&self) -> bool {
+        matches!(self, Self::Degraded { .. })
+    }
+    pub fn degraded_groups(&self) -> usize {
+        match self {
+            Self::Complete { .. } => 0,
+            Self::Degraded {
+                degraded_groups, ..
+            } => *degraded_groups,
+        }
+    }
+    pub fn total_groups(&self) -> usize {
+        match self {
+            Self::Complete { total_groups, .. } | Self::Degraded { total_groups, .. } => {
+                *total_groups
+            }
+        }
+    }
+    pub fn reasons(&self) -> &[String] {
+        match self {
+            Self::Complete { .. } => &[],
+            Self::Degraded { reasons, .. } => reasons,
+        }
+    }
+}
+/// Assemble per-group results: no degraded group -> Complete, else Degraded.
+fn assemble_outcome(
+    text: String,
+    degraded_groups: usize,
+    total_groups: usize,
+    reasons: Vec<String>,
+) -> CleanupOutcome {
+    if degraded_groups == 0 {
+        CleanupOutcome::Complete { text, total_groups }
+    } else {
+        CleanupOutcome::Degraded {
+            text,
+            degraded_groups,
+            total_groups,
+            reasons,
+        }
+    }
+}
 pub struct Engine {
     asr: OnlineRecognizer,
     vad: VoiceActivityDetector,
@@ -39,7 +108,7 @@ struct Cleaner {
 }
 struct CleanupJob {
     input: String,
-    reply: std::sync::mpsc::SyncSender<R<String>>,
+    reply: std::sync::mpsc::SyncSender<R<CleanupOutcome>>,
 }
 struct CleanerWorker {
     tx: std::sync::mpsc::SyncSender<CleanupJob>,
@@ -89,7 +158,7 @@ impl CleanerWorker {
             .map_err(|_| "S1 worker initialization timed out".to_string())??;
         Ok(Self { tx })
     }
-    fn cleanup(&self, input: &str) -> R<String> {
+    fn cleanup(&self, input: &str) -> R<CleanupOutcome> {
         let (reply, rx) = std::sync::mpsc::sync_channel(1);
         self.tx
             .try_send(CleanupJob {
@@ -251,7 +320,9 @@ impl Engine {
             .to_owned();
         Ok((text, consumed))
     }
-    pub fn cleanup(&self, input: &str) -> R<String> {
+    /// S1-mini cleanup with a typed outcome. Callers must not auto-insert a
+    /// `Degraded` result; see `CleanupOutcome`.
+    pub fn cleanup_outcome(&self, input: &str) -> R<CleanupOutcome> {
         self.cleaner.cleanup(input)
     }
 }
@@ -266,32 +337,73 @@ impl Cleaner {
         .map_err(err)?;
         Ok(Self { model, backend })
     }
-    fn cleanup(&self, input: &str) -> R<String> {
+    fn cleanup(&self, input: &str) -> R<CleanupOutcome> {
         let deadline = Instant::now() + Duration::from_secs(180);
         let vocab = self.model.vocab();
         let parts = crate::normalization::cleanup_groups_by(input, GROUP_TOKENS, |s| {
             vocab.tokenize(s.as_bytes(), false, false).len()
         })?;
-        let mut cleaned = Vec::with_capacity(parts.len());
-        for part in parts {
+        let total_groups = parts.len();
+        let mut cleaned = Vec::with_capacity(total_groups);
+        let mut reasons = Vec::new();
+        for (index, &part) in parts.iter().enumerate() {
             let result = if Instant::now() >= deadline {
                 Err("Cleanup deadline exceeded".to_string())
             } else {
-                self.cleanup_group(part, deadline)
-                    .and_then(|text| crate::normalization::inspect_s1(part, &text))
+                self.clean_group(part, deadline, 0)
             };
             if let Err(reason) = &result {
-                // A failed or rejected group keeps its own raw ASR text instead of
-                // failing the whole dictation (which inserted nothing).
+                // A failed or rejected group keeps its own raw ASR text in the
+                // joined text, but the outcome is Degraded so the caller never
+                // auto-inserts it (previously this silently became final text).
                 S1_FALLBACK_GROUPS.fetch_add(1, Ordering::Relaxed);
                 eprintln!(
                     "{}",
                     serde_json::json!({"event":"s1_group_fallback","reason":reason,"bytes":part.len()})
                 );
+                reasons.push(format!("group {}: {reason}", index + 1));
             }
             cleaned.push(crate::normalization::group_text(part, result));
         }
-        Ok(crate::normalization::join_groups(&cleaned))
+        let degraded_groups = reasons.len();
+        Ok(assemble_outcome(
+            crate::normalization::join_groups(&cleaned),
+            degraded_groups,
+            total_groups,
+            reasons,
+        ))
+    }
+    /// Clean one group; on failure/rejection, retry it split in half (same
+    /// prompt and guard, shorter generation) up to depth 2. The joined split
+    /// result must pass `inspect_s1` on the whole original group, so a split
+    /// retry can never weaken the guard applied to the unsplit group.
+    fn clean_group(&self, part: &str, deadline: Instant, depth: usize) -> R<String> {
+        let attempt = self
+            .cleanup_group(part, deadline)
+            .and_then(|text| crate::normalization::inspect_s1(part, &text));
+        if attempt.is_ok() || depth >= 2 || Instant::now() + Duration::from_secs(10) >= deadline {
+            return attempt;
+        }
+        let first_reason = attempt.expect_err("checked is_err above");
+        let budget = (GROUP_TOKENS >> depth).max(1);
+        let vocab = self.model.vocab();
+        let subs = crate::normalization::cleanup_groups_by(part, budget, |s| {
+            vocab.tokenize(s.as_bytes(), false, false).len()
+        })?;
+        if subs.len() < 2 {
+            return Err(first_reason);
+        }
+        let mut texts = Vec::with_capacity(subs.len());
+        for sub in subs {
+            match self.clean_group(sub, deadline, depth + 1) {
+                Ok(text) => texts.push(text),
+                Err(reason) => {
+                    return Err(format!("{first_reason}; split retry: {reason}"));
+                }
+            }
+        }
+        crate::normalization::inspect_s1(part, &crate::normalization::join_groups(&texts))
+            .map_err(|reason| format!("{first_reason}; split retry: {reason}"))
     }
     fn cleanup_group(&self, input: &str, deadline: Instant) -> R<String> {
         let prompt = format!(
@@ -362,5 +474,45 @@ impl Cleaner {
             ctx.decode(&mut batch).map_err(err)?;
         }
         Err("S1 output reached the token limit; raw text retained".into())
+    }
+}
+
+#[cfg(test)]
+mod cleanup_outcome_tests {
+    use super::*;
+
+    #[test]
+    fn assemble_complete_when_no_group_degraded() {
+        let outcome = assemble_outcome("Cleaned text.".into(), 0, 3, Vec::new());
+        assert!(!outcome.is_degraded());
+        assert_eq!(outcome.text(), "Cleaned text.");
+        assert_eq!(outcome.degraded_groups(), 0);
+        assert_eq!(outcome.total_groups(), 3);
+        assert!(outcome.reasons().is_empty());
+    }
+
+    #[test]
+    fn assemble_degraded_carries_counts_reasons_and_partial_text() {
+        let outcome = assemble_outcome(
+            "Cleaned part. raw fallback part".into(),
+            1,
+            2,
+            vec!["group 2: S1-mini changed a spoken number".into()],
+        );
+        assert!(outcome.is_degraded());
+        assert_eq!(outcome.text(), "Cleaned part. raw fallback part");
+        assert_eq!(outcome.degraded_groups(), 1);
+        assert_eq!(outcome.total_groups(), 2);
+        assert_eq!(outcome.reasons().len(), 1);
+        assert!(outcome.reasons()[0].contains("group 2"));
+    }
+
+    #[test]
+    fn filler_empty_is_complete_not_degraded() {
+        // inspect_s1 accepts empty output for filler-only groups; that group
+        // counted as cleaned must not degrade the whole dictation.
+        let outcome = assemble_outcome(String::new(), 0, 1, Vec::new());
+        assert!(!outcome.is_degraded());
+        assert!(outcome.text().is_empty());
     }
 }
