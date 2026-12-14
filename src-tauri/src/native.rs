@@ -2,6 +2,7 @@ use crate::storage::{R, err};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+    collections::HashSet,
     ffi::CString,
     sync::{Arc, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
@@ -278,6 +279,63 @@ impl Permissions {
             input_monitoring: permission_name(im),
         }
     }
+}
+/// Bound on the wait for the native (main-thread) permission request. Swift
+/// returns after initiating (prompt shown / pane open started), so this is
+/// generous; callers run the wait on a blocking thread, never the async one.
+pub const PERMISSION_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Swift return codes: 1 = initiated (prompt shown, pane open started, or
+/// already granted), anything else = could not initiate. Initiation is never
+/// a grant; the UI re-reads status and follows permission pushes.
+pub fn permission_request_outcome(code: i32) -> Result<(), String> {
+    match code {
+        1 => Ok(()),
+        _ => Err(
+            "Could not request permission. Open System Settings > Privacy & Security and try again."
+                .into(),
+        ),
+    }
+}
+/// Per-kind single flight for permission requests: one native request per
+/// permission at a time. Duplicate clicks coalesce (the duplicate returns
+/// immediately); the guard releases on drop, including timeouts and panics.
+pub struct PermissionRequestGate {
+    in_flight: Mutex<HashSet<i32>>,
+}
+pub struct PermissionRequestGuard {
+    gate: Arc<PermissionRequestGate>,
+    kind: i32,
+}
+impl PermissionRequestGate {
+    pub fn new() -> Self {
+        Self {
+            in_flight: Mutex::new(HashSet::new()),
+        }
+    }
+    pub fn begin(self: &Arc<Self>, kind: i32) -> Option<PermissionRequestGuard> {
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if !in_flight.insert(kind) {
+            return None;
+        }
+        Some(PermissionRequestGuard {
+            gate: self.clone(),
+            kind,
+        })
+    }
+}
+impl Drop for PermissionRequestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.gate.in_flight.lock() {
+            in_flight.remove(&self.kind);
+        }
+    }
+}
+static PERMISSION_REQUEST_GATE: OnceLock<Arc<PermissionRequestGate>> = OnceLock::new();
+pub fn begin_permission_request(kind: i32) -> Option<PermissionRequestGuard> {
+    PERMISSION_REQUEST_GATE
+        .get_or_init(|| Arc::new(PermissionRequestGate::new()))
+        .clone()
+        .begin(kind)
 }
 static LAST_PERMISSIONS: Mutex<Option<Permissions>> = Mutex::new(None);
 /// Record `next`; return it only if it differs from the last emitted value.
@@ -721,6 +779,47 @@ mod tests {
     fn repeated_down_while_holding_is_ignored() {
         let state = Holding { since: 0 };
         assert_eq!(state.step(down(50), true), (state, None));
+    }
+    #[test]
+    fn permission_request_outcome_only_initiated_is_ok() {
+        assert_eq!(permission_request_outcome(1), Ok(()));
+        for code in [0, 2, -1, 99] {
+            assert!(
+                permission_request_outcome(code).is_err(),
+                "code {code} must not be treated as initiated"
+            );
+        }
+    }
+    #[test]
+    fn permission_gate_coalesces_per_kind_and_releases_on_drop() {
+        let gate = Arc::new(PermissionRequestGate::new());
+        let first = gate.begin(1).expect("first request starts");
+        assert!(gate.begin(1).is_none(), "duplicate kind coalesces");
+        assert!(gate.begin(0).is_some(), "a different kind is independent");
+        drop(first);
+        assert!(gate.begin(1).is_some(), "released kind can be retried");
+    }
+    #[test]
+    fn permission_gate_admits_exactly_one_of_many_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        let gate = Arc::new(PermissionRequestGate::new());
+        let winners = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let gate = gate.clone();
+                let winners = winners.clone();
+                std::thread::spawn(move || {
+                    if let Some(_guard) = gate.begin(2) {
+                        winners.fetch_add(1, AtomicOrdering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(winners.load(AtomicOrdering::SeqCst), 1);
     }
     #[test]
     fn permission_changes_emit_once() {
