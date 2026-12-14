@@ -222,6 +222,7 @@ impl Engine {
         let cleaner = CleanerWorker::load(root)?;
         Ok(Self { asr, vad, cleaner })
     }
+    #[allow(dead_code, reason = "safe English-default fallback for callers that do not read the asr_language setting")]
     pub fn recognize(
         &self,
         dir: &Path,
