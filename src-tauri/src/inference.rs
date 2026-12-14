@@ -20,8 +20,89 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-/// Nemotron prompt language for every dictation.
-pub const ASR_LANGUAGE: &str = "auto";
+/// Default Nemotron prompt language when no (valid) language is stored.
+/// English: on the 40 hard Willow clips forced `en` cut raw disagreement
+/// 104.99% -> 30.06% and script flips 25/40 -> 0/40 vs `auto` (handoff.md,
+/// DEGRADED replay). Hindi speakers opt into `hi`/`hinglish`/`auto`
+/// explicitly instead of silently inheriting `auto`.
+pub const ASR_LANGUAGE: &str = "en";
+/// User-selectable dictation language (settings key `asr_language`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AsrLanguage {
+    #[default]
+    English,
+    Auto,
+    Hindi,
+    Hinglish,
+}
+impl AsrLanguage {
+    /// Stored-setting parser: absent/unknown/legacy values fall back to
+    /// English, never to the old silent `auto` default.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("auto") => Self::Auto,
+            Some("hi") | Some("hindi") => Self::Hindi,
+            Some("hinglish") => Self::Hinglish,
+            _ => Self::English,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Auto => "auto",
+            Self::Hindi => "hi",
+            Self::Hinglish => "hinglish",
+        }
+    }
+    /// Nemotron prompt_dictionary key. Encoder metadata ids: en=0, hi=6,
+    /// auto=101; there is no hinglish key (sherpa falls back to auto for
+    /// unsupported languages). Latin-script Hinglish therefore uses the
+    /// `en` prompt (Latin output, Hindi words romanized); speakers who
+    /// want Devanagari Hindi choose `Hindi` (`hi`).
+    pub fn prompt_language(&self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Auto => "auto",
+            Self::Hindi => "hi",
+            Self::Hinglish => "en",
+        }
+    }
+}
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    #[test]
+    fn default_language_is_english_not_auto() {
+        assert_eq!(ASR_LANGUAGE, "en");
+        assert_eq!(AsrLanguage::default(), AsrLanguage::English);
+        assert_eq!(AsrLanguage::parse(None).prompt_language(), "en");
+    }
+    #[test]
+    fn stored_language_parsing_is_explicit_and_safe() {
+        assert_eq!(AsrLanguage::parse(Some("en")), AsrLanguage::English);
+        assert_eq!(AsrLanguage::parse(Some("auto")), AsrLanguage::Auto);
+        assert_eq!(AsrLanguage::parse(Some("hi")), AsrLanguage::Hindi);
+        assert_eq!(AsrLanguage::parse(Some("hindi")), AsrLanguage::Hindi);
+        assert_eq!(AsrLanguage::parse(Some("hinglish")), AsrLanguage::Hinglish);
+        assert_eq!(AsrLanguage::parse(Some(" en ")), AsrLanguage::English);
+        // Unknown/corrupt/legacy values must not silently become auto/hi.
+        for bad in ["", "english", "xx", "EN", "hinglishx"] {
+            assert_eq!(AsrLanguage::parse(Some(bad)), AsrLanguage::English, "{bad}");
+        }
+    }
+    #[test]
+    fn prompt_mapping_keeps_hindi_opt_in_distinct() {
+        assert_eq!(AsrLanguage::English.prompt_language(), "en");
+        assert_eq!(AsrLanguage::Auto.prompt_language(), "auto");
+        assert_eq!(AsrLanguage::Hindi.prompt_language(), "hi");
+        // No hinglish prompt id exists; Latin Hinglish must not flip to the
+        // Devanagari Hindi prompt silently.
+        assert_eq!(AsrLanguage::Hinglish.prompt_language(), "en");
+        assert_ne!(AsrLanguage::Hinglish.prompt_language(), "hi");
+        assert_eq!(AsrLanguage::Hindi.as_str(), "hi");
+        assert_eq!(AsrLanguage::Hinglish.as_str(), "hinglish");
+    }
+}
 /// S1-mini input budget per cleanup group, in S1 tokens. Long single-pass inputs
 /// made greedy decoding loop until the output cap (measured on real dictation).
 const GROUP_TOKENS: usize = 160;
@@ -210,6 +291,7 @@ impl Engine {
         let cleaner = CleanerWorker::load(root)?;
         Ok(Self { asr, vad, cleaner })
     }
+    #[allow(dead_code, reason = "safe English-default fallback for callers that do not read the asr_language setting")]
     pub fn recognize(
         &self,
         dir: &Path,
@@ -217,7 +299,20 @@ impl Engine {
         publication: Option<&crate::audio_publication::Reader>,
         event: impl FnMut(String, bool),
     ) -> R<(String, u64)> {
-        self.recognize_in(ASR_LANGUAGE, dir, done, publication, event)
+        self.recognize_with_language(AsrLanguage::English, dir, done, publication, event)
+    }
+    /// Production recognition under an explicit user language policy.
+    /// `recognize()` remains the safe English default for callers that do
+    /// not read the `asr_language` setting.
+    pub fn recognize_with_language(
+        &self,
+        language: AsrLanguage,
+        dir: &Path,
+        done: &AtomicBool,
+        publication: Option<&crate::audio_publication::Reader>,
+        event: impl FnMut(String, bool),
+    ) -> R<(String, u64)> {
+        self.recognize_in(language.prompt_language(), dir, done, publication, event)
     }
     /// The production streaming loop with an explicit Nemotron prompt language
     /// (`auto`, `en`, `hi`, ... from the encoder's prompt_dictionary). Benchmarks

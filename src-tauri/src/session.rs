@@ -787,18 +787,23 @@ impl Runtime {
         };
         let recognize_started = Instant::now();
         let mut first_partial = true;
+        let language = crate::inference::AsrLanguage::parse(
+            self.store.setting("asr_language").ok().flatten().as_deref(),
+        );
         let recognition = match raw_from_history {
             Some(value) => Ok(value),
-            None => e.recognize(dir, done, publication, |partial, speech| {
-                if first_partial && !partial.trim().is_empty() {
-                    first_partial = false;
-                    log_event("asr_first_partial", id, recognize_started.elapsed());
-                }
-                self.update_session(id, |i| {
-                    i.snapshot.partial = partial;
-                    i.snapshot.speech = speech
+            None => {
+                e.recognize_with_language(language, dir, done, publication, |partial, speech| {
+                    if first_partial && !partial.trim().is_empty() {
+                        first_partial = false;
+                        log_event("asr_first_partial", id, recognize_started.elapsed());
+                    }
+                    self.update_session(id, |i| {
+                        i.snapshot.partial = partial;
+                        i.snapshot.speech = speech
+                    })
                 })
-            }),
+            }
         };
         if recognition.is_err() {
             self.stop_capture(id)

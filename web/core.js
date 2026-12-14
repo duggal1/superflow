@@ -16,6 +16,7 @@ export const S = {
   hotkeyDown: false,
   soundEnabled: true,
   soundVolume: 100,
+  asrLanguage: 'en',
   view: 'setup',
 };
 export const PERMISSIONS = [
