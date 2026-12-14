@@ -444,4 +444,5 @@ if (hasNative) {
   call('setup_complete').then(done => { if (done) enterWorkspace(); }).catch(e => say(formatError(e)));
   call('sound_enabled').then(value => { S.soundEnabled = value !== false; setSound(S.soundEnabled); if (workspaceVisible()) workspacePermissions(); }).catch(e => console.warn(formatError(e)));
   call('sound_volume').then(v => { S.soundVolume = v; setVolume(v); if (workspaceVisible()) workspacePermissions(); }).catch(e => console.warn(formatError(e)));
+  call('asr_language').then(v => { S.asrLanguage = ['en', 'auto', 'hi', 'hinglish'].includes(v) ? v : 'en'; if (workspaceVisible()) workspacePermissions(); }).catch(e => console.warn(formatError(e)));
 }

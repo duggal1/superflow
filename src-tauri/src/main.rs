@@ -248,6 +248,30 @@ fn set_sound(
     Ok(())
 }
 #[tauri::command]
+fn asr_language(runtime: State<'_, Arc<Runtime>>) -> Result<String, AppError> {
+    command(runtime.store.setting("asr_language").map(|v| {
+        inference::AsrLanguage::parse(v.as_deref())
+            .as_str()
+            .to_string()
+    }))
+}
+#[tauri::command]
+fn set_asr_language(
+    runtime: State<'_, Arc<Runtime>>,
+    language: String,
+) -> Result<String, AppError> {
+    match language.as_str() {
+        "en" | "auto" | "hi" | "hinglish" => {
+            command(runtime.store.set("asr_language", &language))?;
+            Ok(language)
+        }
+        _ => Err(error(
+            "invalid_language",
+            "Language must be en, auto, hi or hinglish.",
+        )),
+    }
+}
+#[tauri::command]
 fn legacy_status(runtime: State<'_, Arc<Runtime>>) -> Result<String, AppError> {
     command(
         runtime
@@ -388,6 +412,8 @@ fn main() {
             remove_word,
             sound_enabled,
             set_sound,
+            asr_language,
+            set_asr_language,
             sound_volume,
             set_sound_volume,
             legacy_status,
