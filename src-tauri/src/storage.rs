@@ -576,7 +576,11 @@ mod insertion_contract_tests {
                 })
             })
             .collect();
-        let wins = handles.iter().filter(|h| h.join().unwrap()).count();
+        let wins = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|won| *won)
+            .count();
         assert_eq!(wins, 1, "posting must be claimed exactly once");
         drop(s);
         fs::remove_dir_all(p).unwrap();
