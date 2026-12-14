@@ -63,12 +63,14 @@ impl Spool {
         {
             return Err("Invalid audio packet".into());
         }
-        self.raw
-            .write_all(&rate.to_le_bytes())
-            .and_then(|_| self.raw.write_all(&pts.to_le_bytes()))
-            .and_then(|_| self.raw.write_all(&(source.len() as u32).to_le_bytes()))
-            .map_err(err)?;
+        // One assembled write: a crash can still tear the tail (dropped
+        // by raw_prefix), but there is no inter-call window leaving a
+        // complete header with no payload from our own failure path.
         self.scratch.clear();
+        self.scratch.extend_from_slice(&rate.to_le_bytes());
+        self.scratch.extend_from_slice(&pts.to_le_bytes());
+        self.scratch
+            .extend_from_slice(&(source.len() as u32).to_le_bytes());
         self.scratch
             .extend(source.iter().flat_map(|x| x.to_le_bytes()));
         self.raw.write_all(&self.scratch).map_err(err)?;
