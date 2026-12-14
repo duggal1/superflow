@@ -307,8 +307,77 @@ fn shortcut_verified(runtime: State<'_, Arc<Runtime>>) -> Result<bool, AppError>
             .map(|v| v.as_deref() == Some("true")),
     )
 }
-/// Raw 16 kHz mono WAV of a finished session, for the in-app waveform preview.
-/// Capped at ten minutes; longer sessions fall back to native `play_audio`.
+/// Resolve a previewable session: uuid-scoped id (no path traversal), a
+/// finished store row, and the fsynced checkpoint sample count. Shared by
+/// every preview command below.
+fn preview_dir(
+    app: &AppHandle,
+    runtime: &Runtime,
+    id: &str,
+) -> Result<(std::path::PathBuf, u64), String> {
+    let id = uuid::Uuid::parse_str(id).map_err(storage::err)?.to_string();
+    let row = runtime.store.get_entry(&id)?;
+    if ["recording", "processing", "inserting"].contains(&row.status.as_str()) {
+        return Err("Wait until recording ends".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(storage::err)?
+        .join("sessions")
+        .join(&id);
+    let samples = audio_spool::checkpoint(&dir)?;
+    if samples == 0 {
+        return Err("No audio was saved for this dictation".into());
+    }
+    Ok((dir, samples))
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewInfo {
+    samples: u64,
+    sample_rate: u64,
+    duration_seconds: f64,
+    /// Multiresolution peak levels, coarse to fine (see `native::PEAK_SPECS`).
+    peaks: Vec<Vec<u8>>,
+}
+/// Bounded preview metadata: total length plus Rust-precomputed peaks for
+/// every length of recording, with no audio bytes transferred.
+#[tauri::command]
+async fn session_preview(
+    app: AppHandle,
+    runtime: State<'_, Arc<Runtime>>,
+    id: String,
+) -> Result<PreviewInfo, AppError> {
+    command((|| {
+        let (dir, samples) = preview_dir(&app, &runtime, &id)?;
+        Ok(PreviewInfo {
+            samples,
+            sample_rate: 16_000,
+            duration_seconds: samples as f64 / 16_000.0,
+            peaks: native::preview_peaks(&dir, samples)?,
+        })
+    })())
+}
+/// One bounded slice of a session's audio as a standalone WAV, scoped to the
+/// session id and clamped to the checkpointed prefix. The webview seeks by
+/// requesting the chunk that holds the target position, at any length.
+#[tauri::command]
+async fn session_audio_chunk(
+    app: AppHandle,
+    runtime: State<'_, Arc<Runtime>>,
+    id: String,
+    start_sample: u64,
+    sample_count: u64,
+) -> Result<tauri::ipc::Response, AppError> {
+    command((|| {
+        let (dir, samples) = preview_dir(&app, &runtime, &id)?;
+        native::wave_slice(&dir, samples, start_sample, sample_count).map(tauri::ipc::Response::new)
+    })())
+}
+/// Legacy whole-file preview WAV, kept for compatibility with older webviews.
+/// Capped at ten minutes; the current preview uses `session_preview` +
+/// `session_audio_chunk` above and never needs this path for long sessions.
 const PREVIEW_MAX_SAMPLES: u64 = 16_000 * 60 * 10;
 #[tauri::command]
 async fn session_audio(
@@ -317,21 +386,7 @@ async fn session_audio(
     id: String,
 ) -> Result<tauri::ipc::Response, AppError> {
     command((|| {
-        let id = uuid::Uuid::parse_str(&id).map_err(storage::err)?.to_string();
-        let row = runtime.store.get_entry(&id)?;
-        if ["recording", "processing", "inserting"].contains(&row.status.as_str()) {
-            return Err("Wait until recording ends".into());
-        }
-        let dir = app
-            .path()
-            .app_data_dir()
-            .map_err(storage::err)?
-            .join("sessions")
-            .join(&id);
-        let samples = audio_spool::checkpoint(&dir)?;
-        if samples == 0 {
-            return Err("No audio was saved for this dictation".into());
-        }
+        let (dir, samples) = preview_dir(&app, &runtime, &id)?;
         if samples > PREVIEW_MAX_SAMPLES {
             return Err("Recording too long to preview".into());
         }
@@ -423,6 +478,8 @@ fn main() {
             shortcut_verified,
             repair_shortcut,
             session_audio,
+            session_preview,
+            session_audio_chunk,
             overview,
             hands_free,
             set_hands_free,
