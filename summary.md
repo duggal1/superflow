@@ -1,3 +1,8 @@
+# 2026-12-14 — recovery pass (Opus 5.5 orchestrator)
+
+- Branch `agent/orchestrator/recovery-pass` @5722e03. Contract: `.proof/recovery/contract.md`; worker rules: `.proof/recovery/brief.md` (mkdir lease `.proof/heavy.lock`, shared target dir, CARGO_BUILD_JOBS=1).
+- 10 OpenCode Muse Ember 1.1 (variant max) workers launched in worktrees, ids a01..a10, ledgers at `.proof/recovery/aNN/ledger.md`. Nothing integrated yet; no results yet.
+
 # December 12 wrap-up
 
 Stopped broader replay at the user's request. No overall result, language remains auto. Daily scratch WAVs removed. Cohere and live app UI NOT VERIFIED. Native CI failed on Swift inference in the notch. Split the frame interval and blend into typed values without changing timing. See `.proof/codex-pass/{ci,final}`.
