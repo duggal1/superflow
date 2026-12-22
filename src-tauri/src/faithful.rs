@@ -228,6 +228,22 @@ fn droppable(raw: &[Word], start: usize, end: usize) -> bool {
         !content(k) || symbol_word(k) || phrase(i) || near(k)
     })
 }
+/// "forty two no sorry forty three" -> "43": the spoken "no" is a correction
+/// cue, not a negation. The replacement must come from the corrected words;
+/// numeric values are checked exactly by the caller.
+fn corrected(raw: &[Word], start: usize, end: usize, edited: &[Word]) -> bool {
+    let lost = &raw[start..end];
+    let numeric = lost.iter().any(|w| number_word(&w.key));
+    lost.len() <= 12
+        && retraction(raw, start, end)
+        && edited.iter().all(|e| {
+            !content(&e.key)
+                || (numeric && number_word(&e.key))
+                || lost
+                    .iter()
+                    .any(|w| w.key == e.key || respelled(&w.key, &e.key))
+        })
+}
 fn equivalent(raw: &[Word], edited: &[Word]) -> bool {
     let join = |w: &[Word]| w.iter().map(|w| w.key.as_str()).collect::<String>();
     let (a, b) = (join(raw), join(edited));
@@ -317,6 +333,7 @@ pub fn reconcile(raw: &str, edited: &str) -> String {
             droppable(&raw, i, next_raw)
         } else {
             equivalent(lost, added)
+                || corrected(&raw, i, next_raw, added)
                 || (droppable(&raw, i, next_raw) && !added.iter().any(|w| content(&w.key)))
         };
         if keep_edit {
@@ -359,7 +376,16 @@ pub fn reconcile(raw: &str, edited: &str) -> String {
             let next_starts = edited
                 .get(next_edited)
                 .is_some_and(|w| w.text.starts_with(char::is_uppercase));
-            if let Some(last) = restored.last_mut()
+            // Up to three words open the next sentence rather than form one.
+            let fragment = boundary
+                && added.is_empty()
+                && restored.len() <= 3
+                && next_edited < edited.len()
+                && restored
+                    .last()
+                    .is_some_and(|w| !w.text.ends_with(|c: char| c.is_ascii_punctuation()));
+            if !fragment
+                && let Some(last) = restored.last_mut()
                 && !last.text.ends_with(|c: char| c.is_ascii_punctuation())
             {
                 match closing {
@@ -371,7 +397,7 @@ pub fn reconcile(raw: &str, edited: &str) -> String {
                 }
             }
             out.extend(restored);
-            let joined = pulled.is_some();
+            let joined = fragment || pulled.is_some();
             out.extend(pulled);
             if joined && next_edited < edited.len() {
                 let mut next = edited[next_edited].clone();
@@ -468,6 +494,10 @@ mod tests {
             (
                 "send it to David no sorry Sarah tomorrow",
                 "Send it to Sarah tomorrow.",
+            ),
+            (
+                "the answer is forty two no sorry forty three",
+                "The answer is 43.",
             ),
             (
                 "make it five hundred milliseconds",

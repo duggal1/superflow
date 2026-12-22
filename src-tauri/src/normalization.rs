@@ -1074,7 +1074,9 @@ pub fn inspect_edit(input: &str, output: &str) -> R<String> {
         .find_iter(&faithful::collapse_negations(&retract.replace_all(input, "")))
         .count();
     let output_negations = neg
-        .find_iter(&faithful::collapse_negations(&output))
+        .find_iter(&faithful::collapse_negations(
+            &retract.replace_all(&output, ""),
+        ))
         .count();
     if input_negations != output_negations {
         return Err("OpenWhispr changed negation; original retained".into());
@@ -1621,6 +1623,30 @@ mod format_quality_tests {
             };
             assert_eq!(neg(&out), neg(input), "input: {input:?} output: {out:?}");
         }
+    }
+    #[test]
+    fn accepted_edits_apply_corrections_and_keep_negation() {
+        for (raw, edited, want) in [
+            (
+                "the answer is forty two no sorry forty three",
+                "The answer is 43.",
+                "The answer is 43.",
+            ),
+            (
+                "do not deploy this change",
+                "Do not deploy this change.",
+                "Do not deploy this change.",
+            ),
+            (
+                "do not deploy this change",
+                "Deploy this change.",
+                "Do not deploy this change.",
+            ),
+        ] {
+            assert_eq!(accept_edit(raw, edited).unwrap(), want, "{raw}");
+        }
+        assert!(!accept_edit("the answer is forty two no sorry forty three", "The answer is 44.")
+            .is_ok_and(|t| t.contains("44")));
     }
     #[test]
     fn guard_adversarial_cases() {
