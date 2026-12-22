@@ -4,7 +4,7 @@ The live app is the Tauri window and the nonactivating macOS recording panel. Th
 
 ## Materials
 
-Use the day and night palettes in [frostbit.css](web/frostbit.css). The system appearance selects the sky. The night reading tint in [style.css](web/style.css) is denser to protect white text over the horizon. Ink, secondary ink and metadata ink carry the hierarchy. Disabled ink is only for disabled controls. Status colors require a label or icon on a badge.
+Use the day and night palettes in [frostbit.css](web/frostbit.css). Light (day) is the default, even when macOS is dark. Settings, General, Appearance is the first group and offers Light, Dark and Match macOS as live miniatures ([theme.js](web/theme.js)). [theme-boot.js](web/theme-boot.js) sets the sky before first paint. The macOS title bar follows the choice. The recording panel stays dark. The night reading tint in [style.css](web/style.css) is denser to protect white text over the horizon. Ink, secondary ink and metadata ink carry the hierarchy. Disabled ink is only for disabled controls. Status colors require a label or icon on a badge.
 
 Draw the window sky with [pixels.js](web/pixels.js) using five flat stops, 3px squares and the ordered Bayer matrix. Leave 12px of open sky around and between sheets. Use 34px blur on sheets, 7px on lenses and 48px on menus. Keep filters on siblings. Within sheets use translucent panes and a thin inset rim. The primary button alone uses solid ink. Follow the pointer with the rim. Use reduced transparency or increased contrast to replace glass with a dense reading surface.
 

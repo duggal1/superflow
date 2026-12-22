@@ -629,6 +629,8 @@ private func layoutNotch(on screen: NSScreen) {
         let glass = NSVisualEffectView(frame: .zero)
         glass.wantsLayer = true
         glass.layer?.masksToBounds = true
+        // The panel is always dark, whichever theme the window uses.
+        glass.appearance = NSAppearance(named: .darkAqua)
         glass.material = .hudWindow
         glass.blendingMode = .behindWindow
         glass.state = .active

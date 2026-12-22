@@ -27,7 +27,8 @@ input:-webkit-autofill {
 *::-webkit-scrollbar {
   display: none;
 }
-:root {
+:root,
+[data-sky='day'] {
   /* scene: the only place hue lives. Five stops, zenith to horizon light. --spark is the one hot pixel colour for marks. */
   --s0: #1440d8;
   --s1: #3b78ff;
@@ -68,7 +69,7 @@ input:-webkit-autofill {
   --sans: 'Instrument Sans Variable', 'Instrument Sans', 'Inter Variable', Inter, system-ui, sans-serif;
   --mono: 'Geist Mono Variable', 'Geist Mono', 'SF Mono', ui-monospace, Menlo, monospace;
 }
-:root[data-sky='night'] {
+[data-sky='night'] {
   --s0: #060d36;
   --s1: #1230b4;
   --s2: #3f7dff;

@@ -1,6 +1,7 @@
 // Workspace: Dashboard, History, Settings. Every number shown comes from the
 // SQLite store via `overview`/`history`; nothing is estimated or invented.
 import {palette} from './ascii.js';
+import {onTheme, themePicker} from './theme.js';
 import {words,clearLine} from './words.js';
 import {dither} from './pixels.js';
 import {meter} from './waveform.js';
@@ -19,6 +20,13 @@ let expandedId = null, focusId = null, observer = null;
 let permissionSync = null, handsSync = null, soundSync = null, languageSync = null;
 
 export const workspaceVisible = () => S.view === 'workspace' && !$('workspace').hidden;
+
+// Canvases that hold palette pixels are redrawn when the sky changes.
+onTheme(() => {
+  if (!workspaceVisible()) return;
+  if (page === 'Dashboard') void loadDashboard();
+  if (page === 'History') paintHistory();
+});
 
 // ---------- formatting ----------
 const dayKey = date => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
@@ -706,6 +714,7 @@ function renderSettings(main) {
   }
   main.append(tabs);
   if (settingsTab === 'General') {
+    main.append(group('Appearance', themePicker()));
     const permissions = ctx.permissionRows();
     permissionSync = permissions.sync;
     main.append(group('Permissions', permissions.node));

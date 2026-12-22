@@ -1,9 +1,9 @@
 import { ascii, bayer, dither, noise, pour, raster, sea, sky, stencil } from './pixels.js';
 import { lens, lightFollows } from './glass.js';
 import { S } from './core.js';
+import { isNight, onTheme } from './theme.js';
 
 const root = document.documentElement;
-const night = matchMedia('(prefers-color-scheme:dark)');
 const reduced = matchMedia('(prefers-reduced-motion:reduce)');
 const color = (name) =>
   getComputedStyle(root)
@@ -23,7 +23,7 @@ function microphone(x, y, t) {
       ? 0.98
       : v < 1 && y % 2 === 0
         ? 0.16
-        : 0.32 + 0.55 * (night.matches ? 1 - shade : shade);
+        : 0.32 + 0.55 * (isNight() ? 1 - shade : shade);
   }
   if (
     (v >= 0 && Math.abs(cradle - 6.6) < 0.55) ||
@@ -79,8 +79,8 @@ function mount(el) {
     if (!document.hidden && !reduced.matches) monitor = requestAnimationFrame(measure);
   } else if (el.matches('.mark')) {
     const g = raster('superflow', { rows: innerWidth < 420 ? 15 : 20 });
-    const inks = night.matches ? [P[2], P[4], P[3], color('spark')] : [P[0], P[0], P[1], color('spark')];
-    clock = pixels(el, stencil(g, false), g.cols, g.rows, 2, inks);
+    const inks = isNight() ? [P[2], P[4], P[3], color('spark')] : [P[0], P[0], P[1], color('spark')];
+    clock = pixels(el, stencil(g), g.cols, g.rows, 2, inks);
     still = true;
     const icon = document.createElement('canvas'),
       letter = raster('S', { rows: 16 });
@@ -157,10 +157,6 @@ function sync(reset = false) {
   for (const e of document.querySelectorAll(selector))
     if (!mounted.has(e) && e.offsetWidth && !e.closest('[hidden]')) mounted.set(e, mount(e));
 }
-function theme() {
-  root.dataset.sky = night.matches ? 'night' : 'day';
-}
-theme();
 Promise.all([document.fonts.load('450 20px "Instrument Sans"'), document.fonts.load('400 11px "Geist Mono"')])
   .then(() => document.fonts.ready)
   .catch(() => document.fonts.ready)
@@ -171,10 +167,7 @@ Promise.all([document.fonts.load('450 20px "Instrument Sans"'), document.fonts.l
       timer = setTimeout(() => sync(true), 150);
     };
     window.addEventListener('resize', refresh);
-    night.addEventListener('change', () => {
-      theme();
-      refresh();
-    });
+    onTheme(() => sync(true));
     reduced.addEventListener('change', () => sync(true));
     document.addEventListener('visibilitychange', () => sync(true));
     new MutationObserver((records) => {

@@ -129,7 +129,9 @@ const MOCK = () => {
     }
     return buf;
   }
+  T.titleBar = [];
   window.__TAURI__ = {
+    window: {getCurrentWindow: () => ({setTheme: async theme => { T.titleBar.push(theme); }})},
     event: {listen: async (name, handler) => { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name).add(handler); return () => handlers.get(name).delete(handler); }},
     core: {invoke: async (name, args = {}) => {
       T.calls.push([name, args]);
@@ -265,6 +267,9 @@ try {
   await page.goto(url);
   await page.getByRole('heading', {name: 'Speak. It types.'}).waitFor();
   await page.evaluate(() => document.fonts.ready);
+  // Light is the default even when macOS is dark.
+  await page.emulateMedia({colorScheme: 'dark'});
+  assert.equal(await page.locator('html').getAttribute('data-sky'), 'day', 'dark macOS does not override the Light default');
   await settle(page);
   await shot(page, '01-welcome');
 
@@ -572,6 +577,39 @@ try {
   assert.equal(await page.getByRole('switch', {name: 'Hands-free dictation'}).getAttribute('aria-checked'), 'true');
   await settle(page);
   await shot(page, '25-settings-general');
+  // Theme: first group, keyboard operable, persisted, told to the title bar, repainted at once.
+  assert.equal(await page.locator('.settings-group h2').first().innerText(), 'Appearance');
+  const themes = page.getByRole('radiogroup', {name: 'Theme'});
+  const sky = () => page.locator('html').getAttribute('data-sky');
+  const zenith = () => page.locator('#sky').evaluate(c => [...c.getContext('2d').getImageData(0, 0, 1, 1).data].slice(0, 3));
+  assert.equal(await themes.getByRole('radio', {name: 'Light', exact: true}).getAttribute('aria-checked'), 'true');
+  const dayZenith = await zenith();
+  await themes.getByRole('radio', {name: 'Light', exact: true}).focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await sky(), 'night');
+  assert.ok(await themes.getByRole('radio', {name: 'Dark', exact: true}).evaluate(e => document.activeElement === e && e.getAttribute('aria-checked') === 'true'));
+  assert.notDeepEqual(await zenith(), dayZenith, 'the sky repaints with the theme');
+  assert.equal(await page.evaluate(() => localStorage.getItem('superflow.theme')), 'dark');
+  assert.equal(await page.evaluate(() => window.__test.titleBar.at(-1)), 'dark');
+  await settle(page);
+  await shot(page, '25b-settings-dark');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.evaluate(() => window.__test.titleBar.at(-1)), null, 'Match macOS hands the title bar back');
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.waitForFunction(() => document.documentElement.dataset.sky === 'day');
+  await page.emulateMedia({colorScheme: 'dark'});
+  await page.waitForFunction(() => document.documentElement.dataset.sky === 'night');
+  // A saved theme is in place before the app modules run.
+  {
+    const saved = await browser.newPage();
+    await saved.addInitScript(MOCK);
+    await saved.addInitScript(() => localStorage.setItem('superflow.theme', 'dark'));
+    await saved.route('**/onboarding.js', r => r.abort());
+    await saved.goto(url);
+    assert.equal(await saved.locator('html').getAttribute('data-sky'), 'night', 'no flash of Light');
+    await saved.close();
+  }
+  await page.evaluate(() => localStorage.setItem('superflow.theme', 'system'));
   await page.locator('#page').evaluate(p => p.scrollTo(0, p.scrollHeight));
   await settle(page);
   await shot(page, '26-settings-general-sound');

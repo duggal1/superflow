@@ -17,7 +17,8 @@
         "minHeight": 600,
         "decorations": true,
         "transparent": false,
-        "shadow": true
+        "shadow": true,
+        "theme": "Light"
       }
     ],
     "security": {
