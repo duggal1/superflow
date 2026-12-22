@@ -306,15 +306,6 @@ dependencies = [
 
 [[package]]
 name = "bzip2"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49ecfb22d906f800d4fe833b6282cf4dc1c298f5057ca0b5445e5c209735ca47"
-dependencies = [
- "bzip2-sys",
-]
-
-[[package]]
-name = "bzip2"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c"
@@ -3831,7 +3822,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "superflow"
 version = "0.1.0"
 dependencies = [
- "bzip2 0.5.2",
  "chrono",
  "cpal",
  "crossbeam-queue",
@@ -3844,7 +3834,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sherpa-onnx",
- "tar",
  "tauri",
  "tauri-build",
  "uuid",

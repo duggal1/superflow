@@ -63,7 +63,7 @@ fn wait_capture_result(
 
 /// Whether semantic cleanup ran to completion for every group. A degraded
 /// verdict means at least one group kept its raw ASR text (see
-/// `inference::S1_FALLBACK_GROUPS`); that text must never be auto-inserted.
+/// `inference::EDIT_FALLBACK_GROUPS`); that text must never be auto-inserted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CleanupVerdict {
     Complete,
@@ -231,6 +231,9 @@ pub struct Snapshot {
     pub bytes: u64,
     pub total: u64,
     pub model: String,
+    #[serde(rename = "modelBytes")]
+    pub model_bytes: [u64; 3],
+    pub multilingual: bool,
     pub milestone: Option<u64>,
 }
 impl Default for Snapshot {
@@ -249,6 +252,8 @@ impl Default for Snapshot {
             bytes: 0,
             total: 0,
             model: String::new(),
+            model_bytes: [0; 3],
+            multilingual: false,
             milestone: None,
         }
     }
@@ -337,6 +342,7 @@ pub enum Purpose {
     Recovery,
 }
 enum Job {
+    Shutdown(SyncSender<()>),
     Prepare {
         install: bool,
     },
@@ -438,6 +444,7 @@ impl Runtime {
         i.snapshot.error.clear();
         i.snapshot.bytes = 0;
         i.snapshot.total = 0;
+        i.snapshot.model_bytes = [0; 3];
         if self.tx.try_send(Job::Prepare { install }).is_err() {
             i.snapshot.engine = Engine::Failed;
             i.snapshot.error = "Inference worker unavailable".into();
@@ -596,6 +603,15 @@ impl Runtime {
             }
         })
     }
+    pub fn shutdown(&self) {
+        let _ = self.stop();
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self.tx.try_send(Job::Shutdown(tx)).is_err()
+            || rx.recv_timeout(Duration::from_secs(10)).is_err()
+        {
+            eprintln!("Inference shutdown did not finish within the exit deadline");
+        }
+    }
     fn work(&self, rx: mpsc::Receiver<Job>) {
         let mut engine: Option<Inference> = None;
         // Readiness first: the boot Prepare job queued by Runtime::new must
@@ -607,11 +623,19 @@ impl Runtime {
         }
         self.import_legacy_once();
         while let Ok(job) = rx.recv() {
+            let shutdown = matches!(&job, Job::Shutdown(_));
             self.handle_job(&mut engine, job);
+            if shutdown {
+                break;
+            }
         }
     }
     fn handle_job(&self, engine: &mut Option<Inference>, job: Job) {
         match job {
+                Job::Shutdown(reply) => {
+                    drop(engine.take());
+                    let _ = reply.send(());
+                }
                 Job::Prepare { install } => {
                     if let Guarded::Panicked(message) = guard_job(|| {
                         self.run_prepare(engine, install);
@@ -715,23 +739,25 @@ impl Runtime {
     }
     fn run_prepare(&self, engine: &mut Option<Inference>, install: bool) {
         let root = self.root.join("models");
+        let multilingual = models::legacy::installed(&root);
+        self.update(|inner| inner.snapshot.multilingual = multilingual);
         let mut last = Instant::now() - DOWNLOAD_INTERVAL;
         let result = (|| -> R<Option<Inference>> {
             if install {
-                models::install(&root, |bytes, total, label| {
+                models::install(&root, |bytes, total, groups| {
                     if bytes == total || last.elapsed() >= DOWNLOAD_INTERVAL {
                         last = Instant::now();
                         self.update(|i| {
                             i.snapshot.bytes = bytes;
                             i.snapshot.total = total;
-                            i.snapshot.model = label.into()
+                            i.snapshot.model_bytes = groups
                         })
                     }
                 })?
             } else if !models::installed(&root) {
                 return Ok(None);
             }
-            let loaded = Inference::load(&root)?;
+            let loaded = Inference::load(&root.join(models::VERSION))?;
             normalization::basic("warm up", &[])?;
             Ok(Some(loaded))
         })();
@@ -848,28 +874,27 @@ impl Runtime {
             i.snapshot.phase = Phase::Normalizing;
             i.snapshot.partial = raw.clone()
         });
-        // Give S1-mini raw ASR as trained. Apply app terminology after semantic cleanup.
-        // Cleanup is serialized on this worker, so the fallback-counter delta
-        // around the call is the exact count of groups that kept raw text.
-        // (Agent 04's typed cleanup outcome replaces this delta; see ledger.)
-        let fallbacks_before = crate::inference::S1_FALLBACK_GROUPS.load(Ordering::Relaxed);
         let cleanup_start = Instant::now();
         let outcome = if raw.trim().is_empty() {
             None
         } else {
-            Some(e.cleanup_outcome(&raw)?)
+            Some(if language == crate::inference::AsrLanguage::English {
+                e.cleanup_outcome(&raw)?
+            } else {
+                crate::inference::CleanupOutcome::Complete {
+                    text: raw.clone(),
+                    total_groups: 0,
+                }
+            })
         };
-        let verdict = verdict_from_fallbacks(
-            crate::inference::S1_FALLBACK_GROUPS
-                .load(Ordering::Relaxed)
-                .saturating_sub(fallbacks_before),
-        );
-        log_event("s1_cleanup", id, cleanup_start.elapsed());
+        let verdict = verdict_from_fallbacks(outcome.as_ref().map_or(0, |o| o.degraded_groups()));
+        log_event("openwhispr_cleanup", id, cleanup_start.elapsed());
         let clean = outcome.as_ref().map_or("", |o| o.text());
         if clean.trim().is_empty() {
             if !raw.trim().is_empty() && !normalization::filler_only(&raw) {
                 return Err(
-                    "S1-mini returned empty text for substantive speech; original retained".into(),
+                    "OpenWhispr returned empty text for substantive speech; original retained"
+                        .into(),
                 );
             }
             self.store.finish_empty(id)?;
@@ -901,7 +926,7 @@ impl Runtime {
             && outcome.is_degraded()
         {
             let reason = format!(
-                "S1-mini cleanup degraded: {} of {} groups unverified ({}); nothing was inserted",
+                "OpenWhispr cleanup degraded: {} of {} groups unverified ({}); nothing was inserted",
                 outcome.degraded_groups(),
                 outcome.total_groups(),
                 outcome.reasons().join("; ")

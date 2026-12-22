@@ -3,7 +3,7 @@
 //! Production code under test (path-included, not reimplemented):
 //! `audio::Pipeline` (conditioner + resampler + limiter, 1024-sample capture
 //! blocks), `audio_spool::Spool` journal + checkpoint, `inference::Engine`
-//! (Nemotron streaming + Silero VAD metadata + S1-mini worker), and the
+//! (Nemotron streaming + Silero VAD metadata + OpenWhispr worker), and the
 //! session.rs finalize semantics re-stated below (cleanup -> filler/no_speech
 //! rule -> `normalization::basic` + `format`). Only the session.rs glue is
 //! restated here because session.rs needs the Tauri runtime.
@@ -15,8 +15,8 @@
 //!   BENCH_MANIFEST  TSV `qid<TAB>wav_path` (16 kHz mono s16 WAV)
 //!   BENCH_OUT       JSONL output (one row per clip x arm)
 //!   BENCH_ARMS      comma list `cond:lang`, cond in raw|pipe|hpf, lang = Nemotron
-//!                   prompt language (auto|en|...). Default `pipe:auto` (= shipping).
-//!   BENCH_CLEANUP   1 = run S1-mini cleanup + normalization on every arm
+//!                   prompt language (auto|en|...). Default `pipe:en` (= shipping).
+//!   BENCH_CLEANUP   1 = run OpenWhispr cleanup + normalization on every arm
 //!   BENCH_RAW_IN    JSONL of earlier rows: skip ASR, re-run cleanup on their `raw`
 //!   BENCH_LIVE      1 = real-time publication (streaming + release-to-text latency)
 //!   BENCH_SPEED     live-mode speed factor (default 1.0 = real time)
@@ -34,6 +34,9 @@ mod audio_spool;
 #[allow(dead_code, reason = "This harness uses a subset of the production module")]
 #[path = "../src/inference.rs"]
 mod inference;
+#[allow(dead_code)]
+#[path="../src/models.rs"]
+mod models;
 #[path = "../src/normalization.rs"]
 mod normalization;
 #[allow(dead_code, reason = "This harness uses a subset of the production module")]
@@ -62,7 +65,7 @@ fn model_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             PathBuf::from(std::env::var("HOME").unwrap())
-                .join("Library/Application Support/com.duggal.superflow/models")
+                .join("Library/Application Support/com.duggal.superflow/models/nemotron-en-v1")
         })
 }
 
@@ -243,7 +246,7 @@ fn finalize(engine: &inference::Engine, raw: &str) -> (String, String, String, S
     let ms = t.elapsed().as_secs_f64() * 1000.;
     if clean.trim().is_empty() {
         if !normalization::filler_only(raw) {
-            return ("empty_substantive".into(), "S1-mini returned empty text for substantive speech".into(), clean, String::new(), ms);
+            return ("empty_substantive".into(), "OpenWhispr returned empty text for substantive speech".into(), clean, String::new(), ms);
         }
         return ("no_speech".into(), String::new(), clean, String::new(), ms);
     }
@@ -270,7 +273,7 @@ fn max_rss_mb() -> f64 {
 fn willow_bench() {
     let manifest = std::env::var("BENCH_MANIFEST").expect("BENCH_MANIFEST");
     let out_path = std::env::var("BENCH_OUT").expect("BENCH_OUT");
-    let arms_s = std::env::var("BENCH_ARMS").unwrap_or_else(|_| "pipe:auto".into());
+    let arms_s = std::env::var("BENCH_ARMS").unwrap_or_else(|_| "pipe:en".into());
     let arms: Vec<(String, String)> = arms_s
         .split(',')
         .map(|a| {
@@ -346,10 +349,10 @@ fn willow_bench() {
             };
             row["raw"] = raw.clone().into();
             if do_cleanup {
-                let fb0 = inference::S1_FALLBACK_GROUPS.load(Ordering::Relaxed);
+                let fb0 = inference::EDIT_FALLBACK_GROUPS.load(Ordering::Relaxed);
                 let (status, error, clean, fin, ms) = finalize(&engine, &raw);
                 row["fallback_groups"] =
-                    (inference::S1_FALLBACK_GROUPS.load(Ordering::Relaxed) - fb0).into();
+                    (inference::EDIT_FALLBACK_GROUPS.load(Ordering::Relaxed) - fb0).into();
                 row["status"] = status.into();
                 row["error"] = error.into();
                 row["clean"] = clean.into();

@@ -1,23 +1,38 @@
 //! Actual pinned production models; synthesized audio, not a microphone benchmark.
-#[allow(dead_code, reason = "This harness uses a subset of the production module")]
+#[allow(
+    dead_code,
+    reason = "This harness uses a subset of the production module"
+)]
 #[path = "../src/audio.rs"]
 mod audio;
 #[path = "../src/audio_publication.rs"]
 mod audio_publication;
-#[allow(dead_code, reason = "This harness uses a subset of the production module")]
+#[allow(
+    dead_code,
+    reason = "This harness uses a subset of the production module"
+)]
 #[path = "../src/audio_spool.rs"]
 mod audio_spool;
-#[allow(dead_code, reason = "This harness uses a subset of the production module")]
+#[allow(
+    dead_code,
+    reason = "This harness uses a subset of the production module"
+)]
 #[path = "../src/inference.rs"]
 mod inference;
 #[path = "../src/models.rs"]
 mod models;
 #[path = "../src/normalization.rs"]
 mod normalization;
-#[allow(dead_code, reason = "This harness uses a subset of the production module")]
+#[allow(
+    dead_code,
+    reason = "This harness uses a subset of the production module"
+)]
 #[path = "../src/session_audio.rs"]
 mod session_audio;
-#[allow(dead_code, reason = "This harness uses a subset of the production module")]
+#[allow(
+    dead_code,
+    reason = "This harness uses a subset of the production module"
+)]
 #[path = "../src/storage.rs"]
 mod storage;
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool, time::Instant};
@@ -59,7 +74,9 @@ fn samples(path: &Path) -> Vec<f32> {
     assert!(format_ok);
     let data = data.expect("missing WAV payload");
     assert_eq!(data.len() % 2, 0);
-    data.as_chunks::<2>().0.iter()
+    data.as_chunks::<2>()
+        .0
+        .iter()
         .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
         .collect()
 }
@@ -79,12 +96,20 @@ fn production_models_execute() {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    let models = root.join("models");
+    let models = std::env::var_os("SUPERFLOW_TEST_MODELS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("models"));
+    if std::env::var_os("SUPERFLOW_TEST_MODELS").is_some() {
+        assert!(
+            models::installed(&models),
+            "Test cache must match production pins"
+        );
+    }
     models::install(&models, |_, _, _| {})
         .expect("pinned production model download and integrity check");
     let start = Instant::now();
-    let engine =
-        inference::Engine::load(&models).expect("initialize and prewarm actual production models");
+    let engine = inference::Engine::load(&models.join(models::VERSION))
+        .expect("initialize and prewarm actual production models");
     println!("model_warmup_ms={}", start.elapsed().as_millis());
     for (input, expected) in [
         ("um", ""),
@@ -98,14 +123,14 @@ fn production_models_execute() {
         let start = Instant::now();
         let outcome = engine
             .cleanup_outcome(input)
-            .expect("S1-mini real inference");
+            .expect("OpenWhispr real inference");
         assert!(
             !outcome.is_degraded(),
-            "S1 fixture case degraded: {}",
+            "OpenWhispr fixture case degraded: {}",
             outcome.reasons().join("; ")
         );
         let result = outcome.text().to_string();
-        println!("s1_case_ms={}", start.elapsed().as_millis());
+        println!("editor_case_ms={}", start.elapsed().as_millis());
         if expected.is_empty() {
             assert!(result.is_empty(), "filler should produce no text")
         } else {
@@ -117,6 +142,21 @@ fn production_models_execute() {
                 assert!(!result.contains("42"), "retracted number survived")
             }
         }
+    }
+    for (spoken, expected) in [
+        (
+            "Tasks: bullet point ship it. Bullet point run tests.",
+            "Tasks:\n- Ship it.\n- Run tests.",
+        ),
+        (
+            "Hi. New paragraph thanks. New line alex.",
+            "Hi.\n\nThanks.\nAlex.",
+        ),
+    ] {
+        let outcome = engine.cleanup_outcome(spoken).unwrap();
+        assert!(!outcome.is_degraded());
+        let text = normalization::basic(outcome.text(), &[]).unwrap();
+        assert_eq!(normalization::format(&text), expected);
     }
     let aiff = root.join("fixture.aiff");
     let wav = root.join("fixture.wav");
@@ -159,10 +199,10 @@ fn production_models_execute() {
     }
     let outcome = engine
         .cleanup_outcome(&raw)
-        .expect("real S1-mini after ASR");
+        .expect("real OpenWhispr after ASR");
     assert!(
         !outcome.is_degraded(),
-        "S1 replay degraded: {}",
+        "OpenWhispr replay degraded: {}",
         outcome.reasons().join("; ")
     );
     assert!(outcome.text().to_lowercase().contains("desk"));

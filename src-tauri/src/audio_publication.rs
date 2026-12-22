@@ -12,7 +12,7 @@ pub struct Writer {
 }
 pub struct Reader {
     samples: Arc<AtomicU64>,
-    wake: Receiver<()>,
+    wake: std::sync::Mutex<Receiver<()>>,
 }
 pub fn channel() -> (Writer, Reader) {
     let samples = Arc::new(AtomicU64::new(0));
@@ -22,7 +22,10 @@ pub fn channel() -> (Writer, Reader) {
             samples: samples.clone(),
             wake: tx,
         },
-        Reader { samples, wake: rx },
+        Reader {
+            samples,
+            wake: std::sync::Mutex::new(rx),
+        },
     )
 }
 impl Writer {
@@ -39,7 +42,11 @@ impl Reader {
         self.samples.load(Ordering::Acquire)
     }
     pub fn wait(&self) {
-        let _ = self.wake.recv_timeout(Duration::from_millis(100));
+        let _ = self
+            .wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recv_timeout(Duration::from_millis(100));
     }
 }
 #[cfg(test)]

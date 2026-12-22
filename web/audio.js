@@ -1,8 +1,9 @@
+import {slider} from './controls.js';
 // Audio preview for one saved dictation: pixel waveform from Rust-precomputed
 // multiresolution peaks (`session_preview`), bounded 5-second chunk playback
 // (`session_audio_chunk` standalone-WAV sample slices, one decoded chunk at a
 // time, next chunk prefetched), play/pause, pointer + keyboard scrubbing
-// through a native range input, playhead anchored to the AudioContext clock.
+// through a custom slider, playhead anchored to the AudioContext clock.
 // One preview plays at a time. Decoded chunks and peaks live in byte-budget
 // caches shared across previews; destroying a preview (page change) cancels
 // its in-flight loads and stops playback. A backend without the chunk
@@ -133,13 +134,7 @@ export function audioPreview({id, seconds, call, onError}) {
   track.className = 'audio-track';
   const canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
-  const range = document.createElement('input');
-  range.type = 'range';
-  range.min = '0';
-  range.max = '1000';
-  range.step = '1';
-  range.value = '0';
-  range.setAttribute('aria-label', 'Playback position');
+  const range=slider('Playback position',1000);
   track.append(canvas, range);
   const time = document.createElement('span');
   time.className = 'audio-time';
@@ -196,12 +191,14 @@ export function audioPreview({id, seconds, call, onError}) {
     const rowsHalf = Math.max(1, Math.floor((h / step - 1) / 2));
     const mid = Math.floor(h / 2 / step) * step;
     const played = duration() ? position() / duration() * columns : 0;
+    const colors=getComputedStyle(root)
+    const [hotInk,playedInk,quietInk]=['--spark','--s1',hasPeaks?'--ink-off':'--well'].map(key=>colors.getPropertyValue(key))
     for (let c = 0; c < columns; c++) {
       const value = pooledPeaks ? pooledPeaks[c] : 0;
       const half = pooledPeaks ? Math.round(value * rowsHalf) : 0;
       const lit = c < played;
       const hot = hover >= 0 && Math.abs(c - hover * columns) < 1;
-      ctx2d.fillStyle = hot ? '#f2f2f2' : lit ? '#2563eb' : hasPeaks ? '#3a3a3a' : '#1f1f1f';
+      ctx2d.fillStyle = hot?hotInk:lit?playedInk:quietInk;
       for (let r = -half; r <= half; r++) ctx2d.fillRect(c * step, mid + r * step, cell, cell);
     }
   }
@@ -298,7 +295,7 @@ export function audioPreview({id, seconds, call, onError}) {
     src.connect(ctx.destination);
     src.onended = () => { if (source === src && playing) void advance(token); };
     source = src;
-    startedAt = ctx.currentTime;
+    startedAt = ctx.currentTime - intra;
     src.start(0, intra);
     playing = true;
     offset = chunkStartSec + intra;
@@ -400,15 +397,6 @@ export function audioPreview({id, seconds, call, onError}) {
   range.addEventListener('pointerleave', () => { hover = -1; if (!playing) draw(); });
   range.addEventListener('keydown', event => {
     if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggle(); return; }
-    // Shift+arrows scrub by seconds; plain arrows keep the native 1/1000 step.
-    if (event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
-      event.preventDefault();
-      void loadInfo();
-      const steps = Math.max(1, Math.round(10 / Math.max(duration(), 1) * 1000));
-      const next = Number(range.value) + (event.key === 'ArrowRight' ? steps : -steps);
-      range.value = String(Math.max(0, Math.min(1000, next)));
-      seek(Number(range.value) / 1000);
-    }
   });
   const resize = new ResizeObserver(() => { fit(); draw(); });
   resize.observe(canvas);

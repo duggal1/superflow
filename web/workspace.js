@@ -1,6 +1,9 @@
 // Workspace: Dashboard, History, Settings. Every number shown comes from the
 // SQLite store via `overview`/`history`; nothing is estimated or invented.
-import {mountAscii} from './ascii.js';
+import {palette} from './ascii.js';
+import {onTheme, themePicker} from './theme.js';
+import {words,clearLine} from './words.js';
+import {dither} from './pixels.js';
 import {meter} from './waveform.js';
 import {pixelIcon} from './icons.js';
 import {scrubber, picker} from './controls.js';
@@ -11,12 +14,19 @@ import {S, $, active, processing, call, el, btn, keycaps, toast, statusText, for
 const PAGE_SIZE = 40;
 let ctx = null;               // callbacks from onboarding.js
 let page = 'Dashboard', settingsTab = 'General';
-let sidebarField = null, liveMeter = null, previews = [];
+let chartObserver, clockTimer, started, liveMeter = null, previews = [];
 let overview = null, historyRows = [], historyQuery = '', historyDone = false, historyLoading = false, historyGen = 0;
 let expandedId = null, focusId = null, observer = null;
 let permissionSync = null, handsSync = null, soundSync = null, languageSync = null;
 
 export const workspaceVisible = () => S.view === 'workspace' && !$('workspace').hidden;
+
+// Canvases that hold palette pixels are redrawn when the sky changes.
+onTheme(() => {
+  if (!workspaceVisible()) return;
+  if (page === 'Dashboard') void loadDashboard();
+  if (page === 'History') paintHistory();
+});
 
 // ---------- formatting ----------
 const dayKey = date => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
@@ -51,14 +61,10 @@ export function openWorkspace(callbacks) {
   const root = $('workspace');
   root.hidden = false;
   root.replaceChildren();
-  const sidebar = el('aside', '', 'sidebar');
-  const field = el('canvas', '', 'ascii');
-  field.setAttribute('aria-hidden', 'true');
-  const brand = el('div', '', 'sidebar-brand');
-  const logo = el('img');
-  logo.src = './assets/brand/pixel-wink.svg';
-  logo.alt = '';
-  brand.append(logo, el('span', 'Superflow', 'sidebar-name'));
+  const sidebar = el('aside', '', 'sidebar glass');
+  const brand=el('canvas','','mark')
+  brand.setAttribute('role','img')
+  brand.setAttribute('aria-label','Superflow')
   const nav = el('nav', '', 'nav');
   nav.setAttribute('aria-label', 'Workspace');
   for (const name of ['Dashboard', 'History', 'Settings']) {
@@ -69,11 +75,10 @@ export function openWorkspace(callbacks) {
   }
   const foot = el('div', '', 'sidebar-foot');
   foot.id = 'sidebar-foot';
-  sidebar.append(field, brand, nav, foot);
-  const main = el('section', '', 'page');
+  sidebar.append(brand, nav, foot);
+  const main = el('section', '', 'page glass');
   main.id = 'page';
   root.append(sidebar, main);
-  sidebarField = mountAscii(field, {wink: false, intensity: 0.9, quiet: [nav, foot, brand]});
   document.addEventListener('keydown', onKey);
   renderPage();
   workspaceHotkey();
@@ -85,6 +90,9 @@ function syncSidebar() {
   const ready = S.runtime.engine === 'ready' && mic === 'granted';
   const label = active() ? (S.hotkey === 'handsFree' ? 'Listening · hands-free' : 'Listening') : processing() ? 'Transcribing' : ready ? 'Ready' : mic && mic !== 'granted' ? 'Microphone off' : S.runtime.engine !== 'ready' ? 'Models not ready' : 'Ready';
   const tone = active() ? 'live' : ready || processing() ? 'ok' : 'off';
+  const key=label+tone+S.handsFree
+  if(foot.dataset.key===key)return
+  foot.dataset.key=key
   const state = el('div', '', 'sidebar-state');
   state.dataset.tone = tone;
   state.append(el('span', '', 'state-dot'), el('span', label));
@@ -93,6 +101,7 @@ function syncSidebar() {
   foot.replaceChildren(state, shortcut);
 }
 function navigate(name) {
+  document.querySelector('dialog[open]')?.close()
   if (page === name) return;
   page = name;
   expandedId = null;
@@ -102,6 +111,9 @@ function navigate(name) {
   $('page').scrollTop = 0;
 }
 function teardownPage() {
+  chartObserver?.disconnect()
+  clearInterval(clockTimer)
+  document.querySelectorAll('.dashboard-only').forEach(e=>e.remove())
   liveMeter?.destroy();
   liveMeter = null;
   for (const p of previews) p.destroy();
@@ -134,12 +146,33 @@ function renderPage() {
   if (page === 'Dashboard') renderDashboard(main);
   if (page === 'History') renderHistory(main);
   if (page === 'Settings') renderSettings(main);
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const menu=btn('Menu',()=>openSheet(document.querySelector('.sidebar'),'Navigation'),'mobile-nav')
+  main.querySelector('.page-head').prepend(menu)
+  if (page==='Settings'){
+   const panel=el('section','','settings-panel')
+   panel.role='tabpanel';panel.id='settings-panel';panel.setAttribute('aria-label',settingsTab)
+   panel.append(...main.querySelectorAll('.settings-group'))
+   main.append(panel)
+  }
+  if (page!=='Settings'&&!matchMedia('(prefers-reduced-motion: reduce)').matches) {
     main.animate([{opacity: 0, transform: 'translateY(6px)'}, {opacity: 1, transform: 'none'}], {duration: 260, easing: 'cubic-bezier(.16,1,.3,1)'});
   }
   syncSidebar();
 }
 
+function openSheet(sheet,label){
+ const dialog=el('dialog','','drawer')
+ dialog.setAttribute('aria-label',label)
+ const marker=document.createComment(label)
+ sheet.replaceWith(marker)
+ dialog.append(btn('Close',()=>dialog.close(),'dismiss'),sheet)
+ dialog.onclose=()=>{if(sheet.isConnected)marker.replaceWith(sheet);dialog.remove()}
+ document.body.append(dialog)
+ dialog.showModal()
+}
+function art(tag,className){
+ const node=el(tag,'',className);node.ariaHidden='true';return node
+}
 // ---------- dashboard ----------
 function card(className, label, aside) {
   const node = el('section', '', 'card ' + className);
@@ -155,10 +188,11 @@ function renderDashboard(main) {
   const date = new Date().toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'});
   const record = btn('', () => void ctx.record(), 'primary record');
   record.id = 'record-button';
-  main.append(pageHead('Dashboard', date, record));
+  const details=btn('Activity',()=>openSheet(usage,'Activity'),'mobile-rail')
+  main.append(pageHead('Dashboard',date,details));
 
-  const usage = card('usage');
-  const today = el('div', '', 'usage-today');
+  const usage = card('usage dashboard-only');
+  const today = el('div', '', 'usage-today glass');
   today.append(el('h2', 'Today', 'group-label'));
   const figure = el('div', '', 'metric');
   figure.append(el('span', '—', 'metric-value'), el('span', 'words', 'metric-unit'));
@@ -168,7 +202,7 @@ function renderDashboard(main) {
   const allTime = el('p', '', 'usage-total');
   allTime.id = 'all-time';
   today.append(figure, todayDetail, allTime);
-  const week = el('div', '', 'usage-week');
+  const week = el('div', '', 'usage-week glass');
   const weekHead = el('div', '', 'card-head');
   const weekTotal = el('span', '', 'card-aside');
   weekTotal.id = 'week-total';
@@ -195,10 +229,17 @@ function renderDashboard(main) {
   // The meter only takes space while a session is live; idle is one calm line.
   const liveBody = el('div', '', 'live-body');
   const liveInner = el('div', '', 'live-inner');
-  liveInner.append(liveMeter.canvas, liveText);
+  liveText.ariaHidden='true'
+  liveInner.append(liveText)
+  const dock=el('div','','dock glass glass-lens dashboard-only')
+  const timer=el('time','0:00')
+  dock.append(liveMeter.canvas,timer,record)
+  const tick=()=>{const elapsed=started?Math.floor((Date.now()-started)/1000):0;timer.textContent=Math.floor(elapsed/60)+':'+String(elapsed%60).padStart(2,'0')}
+  clockTimer=setInterval(tick,1000)
+  tick()
   liveBody.append(liveInner);
   live.id = 'live-card';
-  live.append(liveHead, liveBody);
+  live.append(liveHead, liveBody,art('canvas','loader'));
 
   const latest = card('latest', 'Latest dictation');
   latest.id = 'latest-card';
@@ -206,7 +247,11 @@ function renderDashboard(main) {
   const recentList = el('div', '', 'recent-list');
   recentList.id = 'recent-list';
   recent.append(recentList);
-  main.append(usage, live, latest, recent);
+  recent.classList.add('dashboard-only')
+  document.querySelector('.sidebar').insertBefore(recent,$('sidebar-foot'))
+  latest.append(art('canvas','loader'),el('p','Loading dictations','empty'))
+  main.append(live, latest,art('pre','ascii sea'))
+  $('workspace').append(usage,dock)
   syncLive();
   void loadDashboard();
 }
@@ -219,7 +264,7 @@ async function loadDashboard() {
     paintLatest(rows);
   } catch (e) {
     const latest = $('latest-card');
-    if (latest) latest.append(el('p', formatError(e), 'empty'), btn('Try again', () => renderPage()));
+    if (latest) latest.replaceChildren(el('p', formatError(e), 'empty'), btn('Try again', () => renderPage()));
   }
 }
 function paintUsage() {
@@ -248,36 +293,27 @@ function paintUsage() {
   labels.replaceChildren(...days.map((d, i) => {
     const label = el('span', d.date.toLocaleDateString(undefined, {weekday: 'narrow'}));
     if (i === 6) label.dataset.today = 'true';
-    label.title = `${dayLabel(d.date)}: ${d.words} words`;
+    label.dataset.tip = `${dayLabel(d.date)}: ${d.words} words`;
     return label;
   }));
   const chart = $('week-chart');
   chart.setAttribute('aria-label', 'Words per day, last 7 days: ' + days.map(d => `${dayLabel(d.date)} ${d.words}`).join(', '));
   drawWeek(chart, days);
-  new ResizeObserver(() => drawWeek(chart, days)).observe(chart);
+  chartObserver?.disconnect()
+  chartObserver=new ResizeObserver(()=>drawWeek(chart,days))
+  chartObserver.observe(chart)
 }
 function drawWeek(canvas, days) {
   if (!canvas.isConnected) return;
-  const dpr = Math.max(1, Math.round(devicePixelRatio || 1));
-  const box = canvas.getBoundingClientRect();
-  const w = Math.round(box.width * dpr), h = Math.round(box.height * dpr);
-  if (!w || !h) return;
-  canvas.width = w; canvas.height = h;
-  const g = canvas.getContext('2d');
-  const step = 3 * dpr, cell = 2 * dpr, gap = 8 * dpr;
-  const rows = Math.floor((h + dpr) / step);
-  const slot = Math.floor((w - gap * 6) / 7);
-  const colW = Math.min(slot, (Math.floor(40 / 3) * 3 - 1) * dpr);   // at most 13 cells wide
-  const peak = Math.max(1, ...days.map(d => d.words));
-  days.forEach((d, i) => {
-    const filled = d.words ? Math.max(1, Math.round(d.words / peak * rows)) : 0;
-    const x0 = i * (slot + gap) + Math.floor((slot - colW) / 2 / dpr) * dpr;
-    for (let r = 0; r < rows; r++) {
-      g.fillStyle = r < filled ? (i === 6 ? '#3b82f6' : '#2563eb') : '#1a1a1a';
-      const y = h - (r + 1) * step + dpr;
-      for (let x = 0; x + cell <= colW; x += step) g.fillRect(x0 + x, y, cell, cell);
-    }
-  });
+  const cols=Math.floor(canvas.clientWidth/2),rows=32
+  if(!cols)return
+  const P=palette(),peak=Math.max(1,...days.map(d=>d.words))
+  const bar=dither(canvas,(x,y)=>{
+    const slot=cols/7,i=Math.min(6,Math.floor(x/slot)),start=rows-Math.ceil(days[i].words/peak*rows)
+    if(y<start||Math.abs(x-(i+.5)*slot)>slot*.4)return -1
+    return y===start?1:(y-start)/Math.max(1,rows-start)*.65
+  },{cols,rows,palette:[P[0],P[1],P[2],getComputedStyle(document.documentElement).getPropertyValue('--spark').trim()]})
+  bar.show();bar.destroy()
 }
 function paintLatest(rows) {
   const latest = $('latest-card');
@@ -285,9 +321,11 @@ function paintLatest(rows) {
   for (const p of previews) p.destroy();
   previews = [];
   latest.querySelectorAll(':scope > :not(.card-head)').forEach(n => n.remove());
+  latest.querySelector('.card-aside')?.remove()
   const item = rows[0];
+  latest.dataset.empty=String(!item)
   if (!item) {
-    latest.append(el('p', 'No dictations yet. Hold ⌃ ⌥ Space in any app, or press Record.', 'empty'));
+    latest.append(art('pre','ascii motif'),el('p','Start your first dictation here or hold ⌃ ⌥ Space in any app.','empty'));
   } else {
     const when = new Date(item.started_at);
     const meta = el('span', `${dayLabel(when)}, ${timeLabel(when)}`, 'card-aside');
@@ -315,12 +353,12 @@ function paintLatest(rows) {
   if (!list) return;
   const rest = rows.slice(1, 6);
   list.replaceChildren(...(rest.length ? rest.map(item => {
-    const row = btn('', () => { expandedId = item.id; focusId = item.id; page = 'History'; renderPage(); }, 'recent-row');
+    const row = btn('', () => { document.querySelector('dialog[open]')?.close(); expandedId = item.id; focusId = item.id; page = 'History'; renderPage(); }, 'recent-row');
     const when = new Date(item.started_at);
     const [label, tone] = outcome(item);
-    const dot = el('span', '', 'dot');
+    const dot = art('canvas','thumb');dot.dataset.seed=item.id;
     dot.dataset.tone = tone;
-    dot.title = label;
+    dot.dataset.tip = label;
     row.append(el('span', dayKey(when) === dayKey(new Date()) ? timeLabel(when) : when.toLocaleDateString(undefined, {month: 'short', day: 'numeric'}), 'row-time'), dot,
       el('span', textOf(item).replace(/\s+/g, ' ') || 'No transcript', 'row-text'), el('span', hasAudio(item) ? formatDuration(seconds(item)) : '', 'row-len'));
     row.setAttribute('aria-label', `${dayLabel(when)} ${timeLabel(when)}, ${label}: ${textOf(item).slice(0, 80)}`);
@@ -331,30 +369,55 @@ function syncLive() {
   const status = $('live-status');
   const live = active() || processing();
   const card = $('live-card');
-  if (card) card.dataset.live = String(live);
+  if(active())started??=Date.now()
+  else if(!processing())started=null
+  if (card) {
+    const loader=card.querySelector('.loader')
+    if(loader.hidden!==!processing())loader.hidden=!processing()
+    card.dataset.live = String(live)
+    const dock=document.querySelector('.dock')
+    dock.dataset.live=String(live)
+    if($('latest-card').hidden!==live||!dock.dataset.initialized){
+      dock.dataset.initialized='true'
+      dock.querySelector('time').hidden=!live
+      liveMeter.canvas.hidden=!live
+      $('latest-card').hidden=live
+    }
+  }
   if (status) {
     const failed = S.runtime.phase === 'failed' && S.runtime.error;
     const text = live || failed ? statusText() : S.runtime.engine === 'ready' ? 'Ready to dictate' : statusText();
-    if (status.textContent !== text) status.textContent = text;
+    words(status,text);
     status.dataset.tone = live ? 'live' : failed ? 'bad' : S.runtime.engine === 'ready' ? 'ok' : 'off';
   }
   liveMeter?.set(active() ? S.runtime.level : 0);
   const text = $('live-text');
   if (text) {
     const value = S.runtime.insertion === 'practice' ? '' : active() || processing() ? (S.runtime.partial || S.runtime.final_text || '') : '';
-    text.textContent = value;
-    text.hidden = !value;
+    if(value){
+      if(text.dataset.partial!==value){
+        const following=card.scrollHeight-card.scrollTop-card.clientHeight<32
+        words(text,value)
+        text.dataset.partial=value
+        if(following)card.scrollTop=card.scrollHeight
+      }
+    }
+    else {delete text.dataset.partial;clearLine(text)}
+    if(S.runtime.phase==='complete'&&S.runtime.final_text&&$('spoken').textContent!==S.runtime.final_text)$('spoken').textContent=S.runtime.final_text
+    if(text.hidden!==!value)text.hidden=!value;
   }
   const mode = $('mode-chip');
   if (mode) {
     const latched = S.hotkey === 'handsFree' && active();
-    mode.replaceChildren(pixelIcon(latched || (S.handsFree && !active()) ? 'handsFree' : 'hold'),
+    const key=[latched,S.handsFree,active(),S.hotkey].join('/')
+    if(mode.dataset.key!==key)mode.replaceChildren(pixelIcon(latched || (S.handsFree && !active()) ? 'handsFree' : 'hold'),
       document.createTextNode(active() ? (latched ? 'Hands-free · ⌃ ⌥ Space to stop · Esc to cancel' : S.hotkey === 'hold' ? 'Hold · release to stop' : 'Recording here') : S.handsFree ? 'Hold ⌃ ⌥ Space · double-press for hands-free' : 'Hold ⌃ ⌥ Space to talk'));
+    mode.dataset.key=key
     mode.dataset.live = String(active());
   }
   const rec = $('record-button');
   if (rec) {
-    const label = active() ? 'Stop' : processing() ? 'Transcribing…' : 'Record here';
+    const label = active() ? 'Stop' : processing() ? 'Transcribing…' : 'New Dictation';
     if (rec.dataset.label !== label) {
       rec.dataset.label = label;
       rec.replaceChildren(pixelIcon(active() ? 'stop' : 'microphone'), document.createTextNode(label));
@@ -425,7 +488,7 @@ async function loadHistory(reset = false) {
   const token = ++historyGen;
   historyLoading = true;
   const list = $('history-list');
-  if (reset) { historyRows = []; historyDone = false; if (list && !list.childElementCount) list.replaceChildren(el('p', 'Loading…', 'empty')); }
+  if (reset) { historyRows = []; historyDone = false; if (list && !list.childElementCount) list.replaceChildren(art('canvas','loader'),el('p', 'Loading…', 'empty')); }
   paintMore();
   try {
     const rows = await call('history', {offset: historyRows.length, query: historyQuery});
@@ -463,8 +526,9 @@ function paintHistory() {
   previews = [];
   if (!historyRows.length) {
     const empty = el('div', '', 'empty-state');
-    empty.append(pixelIcon(historyQuery ? 'search' : 'History'), el('p', historyQuery ? `Nothing matches “${historyQuery}”.` : 'No dictations yet. Hold ⌃ ⌥ Space in any app to make one.'));
+    empty.append(art('pre','ascii motif'), el('p', historyQuery ? `Nothing matches “${historyQuery}”.` : 'No dictations yet. Hold ⌃ ⌥ Space in any app to make one.'));
     if (historyQuery) empty.append(btn('Clear search', () => { const input = $('history-search'); input.value = ''; setQuery(''); input.focus(); }, 'ghost small'));
+    if(!historyQuery)empty.append(btn('New Dictation',()=>{navigate('Dashboard');void ctx.record()},'primary'))
     list.replaceChildren(empty);
     return;
   }
@@ -502,6 +566,7 @@ function historyItem(item) {
   row.setAttribute('aria-expanded', String(open));
   row.setAttribute('aria-controls', 'detail-' + item.id);
   const dot = el('span', '', 'dot');
+  if(tone==='bad'||tone==='warn')dot.append(pixelIcon('attention'));
   dot.dataset.tone = tone;
   const text = textOf(item).replace(/\s+/g, ' ').trim();
   const rowText = el('span', '', 'row-text');
@@ -627,13 +692,29 @@ function renderSettings(main) {
   tabs.setAttribute('role', 'tablist');
   tabs.setAttribute('aria-label', 'Settings sections');
   for (const name of ['General', 'Engine', 'Dictionary']) {
-    const tab = btn(name, () => { if (settingsTab !== name) { settingsTab = name; renderPage(); document.querySelector('.tabs [aria-selected=true]')?.focus(); } }, 'tab');
+    const tab = btn(name, () => {
+      if(settingsTab===name)return
+      const previous=tabs.querySelector('[aria-selected=true]').offsetLeft
+      settingsTab=name
+      renderPage()
+      const next=document.querySelector('.tabs [aria-selected=true]')
+      next.focus()
+      next.style.setProperty('--slide',previous-next.offsetLeft+'px')
+    }, 'tab');
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected', String(settingsTab === name));
+    tab.tabIndex=settingsTab===name?0:-1
+    tab.setAttribute('aria-controls','settings-panel')
+    tab.onkeydown=e=>{
+     const items=[...tabs.children],i=items.indexOf(tab)
+     const index={ArrowRight:(i+1)%items.length,ArrowLeft:(i+items.length-1)%items.length,Home:0,End:-1}[e.key]
+     if(index!==undefined){e.preventDefault();items.at(index).click()}
+    }
     tabs.append(tab);
   }
   main.append(tabs);
   if (settingsTab === 'General') {
+    main.append(group('Appearance', themePicker()));
     const permissions = ctx.permissionRows();
     permissionSync = permissions.sync;
     main.append(group('Permissions', permissions.node));
@@ -643,7 +724,14 @@ function renderSettings(main) {
     const shortcut = el('div', '', 'setting-row');
     shortcut.append(el('span', 'Shortcut', 'setting-name'), keycaps());
     const languageRow = el('div', '', 'setting-row');
-    const languagePicker = picker({label: 'Dictation language', value: S.asrLanguage, options: [{id: 'en', label: 'English'}, {id: 'auto', label: 'Auto-detect'}, {id: 'hi', label: 'Hindi'}, {id: 'hinglish', label: 'Hinglish'}], onChange: async id => { try { S.asrLanguage = await call('set_asr_language', {language: id}); } catch (e) { toast(formatError(e), true); } }});
+    const options = [{id: 'en', label: 'English'}];
+    if (S.runtime.multilingual || S.asrLanguage !== 'en') {
+      options.push({id: 'auto', label: 'Auto-detect'}, {id: 'hi', label: 'Hindi'}, {id: 'hinglish', label: 'Hinglish'});
+    }
+    const languagePicker = picker({label: 'Dictation language', value: S.asrLanguage, options, onChange: async id => {
+      try { S.asrLanguage = await call('set_asr_language', {language: id}); }
+      catch (e) { toast(formatError(e), true); }
+    }});
     languageRow.append(el('span', 'Dictation language', 'setting-name'), languagePicker);
     languageSync = () => { /* picker reflects S.asrLanguage at render; boot load precedes Settings */ };
     main.append(group('Dictation', shortcut, hands.node, languageRow));
@@ -701,7 +789,7 @@ function soundGroup() {
       sync();
       if (value) void playSound('classic');
     } catch (e) { toast(formatError(e), true); }
-  }, 'pixel-switch');
+  }, 'switch');
   sound.setAttribute('role', 'switch');
   sound.setAttribute('aria-label', 'Interface sounds');
   sound.append(el('span', '', 'pixel-switch-knob'));
@@ -756,7 +844,7 @@ function soundGroup() {
 function syncEngine() {
   const label = $('settings-engine'), prepare = $('settings-prepare');
   const s = S.runtime;
-  if (label) label.textContent = s.engine === 'ready' ? 'Installed and verified' : s.engine === 'preparing' ? `${s.model || 'Preparing'}${s.total ? ` · ${Math.floor(s.bytes / s.total * 100)}%` : ''}` : s.engine === 'failed' ? (s.error || 'Install failed') : 'Not installed';
+  if (label) label.textContent = s.engine === 'ready' ? (S.asrLanguage === 'en' ? 'Nemotron Speech · Silero v5 · OpenWhispr' : 'Nemotron 3.5 · Silero v5 · No English editing') : s.engine === 'preparing' ? `${s.model || 'Preparing'}${s.total ? ` · ${Math.floor(s.bytes / s.total * 100)}%` : ''}` : s.engine === 'failed' ? (s.error || 'Install failed') : 'Not installed';
   if (prepare) prepare.hidden = ['ready', 'preparing'].includes(s.engine);
 }
 async function loadDictionary() {
@@ -770,7 +858,7 @@ async function loadDictionary() {
       remove.setAttribute('aria-label', `Remove ${spoken}`);
       row.append(el('span', spoken, 'dictionary-spoken'), pixelIcon('chevron'), el('span', canonical, 'dictionary-canonical'), remove);
       return row;
-    }) : [el('p', 'No custom terms yet.', 'empty small')]));
+    }) : [art('pre','ascii motif'),el('p', 'No custom terms yet.', 'empty small')]));
   } catch (e) { toast(formatError(e), true); }
 }
 

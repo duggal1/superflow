@@ -512,6 +512,13 @@ fn main() {
             hotkey_state,
             watch_permissions
         ])
-        .run(tauri::generate_context!())
-        .expect("Superflow runtime failed");
+        .build(tauri::generate_context!())
+        .expect("Superflow runtime failed")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Some(runtime) = app.try_state::<Arc<Runtime>>()
+            {
+                runtime.shutdown();
+            }
+        });
 }
