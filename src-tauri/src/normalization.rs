@@ -1,4 +1,6 @@
 use crate::storage::R;
+#[path = "faithful.rs"]
+mod faithful;
 use regex::{Regex, RegexBuilder};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -317,6 +319,16 @@ fn normalize_quantities(text: &str) -> String {
     });
     let text = q
         .replace_all(text, |c: &regex::Captures| {
+            // "one or two years" is an idiom; never render "one or 2 years".
+            let before = text[..c.get(0).unwrap().start()].trim_end().to_lowercase();
+            if let Some(head) = before.strip_suffix(" or")
+                && head
+                    .rsplit(' ')
+                    .next()
+                    .is_some_and(|w| cardinal(w).is_some_and(|n| n.len() == 1))
+            {
+                return c[0].to_owned();
+            }
             let Some(n) = cardinal(&c[1].to_lowercase()) else {
                 return c[0].to_owned();
             };
@@ -898,6 +910,20 @@ pub fn restore_single_address(input: &str, mut output: String) -> String {
     output
 }
 
+/// Accept an edit after repairing dropped or invented content. If the repaired
+/// text still fails a guard, keep every recognized word and take only the
+/// editor's punctuation and casing, which must pass the same guard.
+pub fn accept_edit(input: &str, output: &str) -> R<String> {
+    if output.trim().is_empty() {
+        return inspect_edit(input, output);
+    }
+    let repaired =
+        faithful::reconcile(input, &restore_single_address(input, output.trim().to_owned()));
+    inspect_edit(input, &repaired).or_else(|reason| {
+        inspect_edit(input, &faithful::verbatim(input, output))
+            .map_err(|strict| format!("{reason}; verbatim: {strict}"))
+    })
+}
 pub fn inspect_edit(input: &str, output: &str) -> R<String> {
     let output = format(output);
     if output.is_empty() {
@@ -970,10 +996,29 @@ pub fn inspect_edit(input: &str, output: &str) -> R<String> {
         }
         map
     };
-    let actual = count(&output);
+    static MARKER: OnceLock<Regex> = OnceLock::new();
+    let marker = MARKER.get_or_init(|| Regex::new(r"(?m)^[ \t]*\d{1,2}[.)][ \t]+").unwrap());
+    let actual = if marker.find_iter(&output).count() >= 2 {
+        count(&marker.replace_all(&output, ""))
+    } else {
+        count(&output)
+    };
     let mut permitted = count(input);
     for (value, n) in spoken_numbers(input, false) {
         *permitted.entry(value).or_default() += n;
+    }
+    // "eight fifty" is how people say 850; cardinal() reads it as two values.
+    static HUNDREDS: OnceLock<Regex> = OnceLock::new();
+    let hundreds = HUNDREDS.get_or_init(|| Regex::new(
+        r"(?i)\b(one|two|three|four|five|six|seven|eight|nine|1[0-9]|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+((?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)\b"
+    ).unwrap());
+    for pair in hundreds.captures_iter(input) {
+        if let (Some(h), Some(r)) = (
+            cardinal(&pair[1].to_lowercase()),
+            cardinal(&pair[2].to_lowercase()),
+        ) {
+            *permitted.entry(format!("{h}{r}")).or_default() += 1;
+        }
     }
     // A clock phrase is two numbers, not a single cardinal. Permit only
     // the exact clock value actually present in the edited output.
@@ -1025,7 +1070,13 @@ pub fn inspect_edit(input: &str, output: &str) -> R<String> {
         Regex::new(r"(?i)\bno\s+(?:sorry|wait|actually)\b").map_err(crate::storage::err)?;
     let neg = Regex::new(r"(?i)\b(?:no|not|never|cannot|without|neither|nor)\b|n['’]t\b")
         .map_err(crate::storage::err)?;
-    if neg.find_iter(&retract.replace_all(input, "")).count() != neg.find_iter(&output).count() {
+    let input_negations = neg
+        .find_iter(&faithful::collapse_negations(&retract.replace_all(input, "")))
+        .count();
+    let output_negations = neg
+        .find_iter(&faithful::collapse_negations(&output))
+        .count();
+    if input_negations != output_negations {
         return Err("OpenWhispr changed negation; original retained".into());
     }
     let words = input.split_whitespace().count();
@@ -1444,6 +1495,7 @@ mod format_quality_tests {
             ("twenty five degrees", "25 degrees"),
             ("she is twenty five years old", "she is 25 years old"),
             ("two days ago", "2 days ago"),
+            ("it dies in one or two years", "it dies in one or two years"),
             (
                 "the result is 50 percent and 120 fps and 15 dollars",
                 "the result is 50% and 120 FPS and $15",

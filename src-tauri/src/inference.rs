@@ -603,12 +603,9 @@ impl Cleaner<'_> {
     /// result must pass `inspect_edit` on the whole original group, so a split
     /// retry can never weaken the guard applied to the unsplit group.
     fn clean_group(&self, part: &str, deadline: Instant, depth: usize) -> R<String> {
-        let attempt = self.cleanup_group(part, deadline).and_then(|text| {
-            crate::normalization::inspect_edit(
-                part,
-                &crate::normalization::restore_single_address(part, text),
-            )
-        });
+        let attempt = self
+            .cleanup_group(part, deadline)
+            .and_then(|text| crate::normalization::accept_edit(part, &text));
         if attempt.is_ok() || depth >= 2 || Instant::now() + Duration::from_secs(10) >= deadline {
             return attempt;
         }
