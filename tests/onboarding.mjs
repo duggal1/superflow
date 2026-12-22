@@ -628,7 +628,7 @@ try {
   await volume.focus(); await volume.press('Home'); await volume.press('ArrowRight');
   assert.equal(await volume.getAttribute('aria-valuenow'), '1');
   await page.getByRole('tab', {name: 'Engine'}).click();
-  await page.getByText('Installed and verified').waitFor();
+  await page.getByText('Nemotron Speech · Silero v5 · OpenWhispr').waitFor();
   await settle(page);
   await shot(page, '27-settings-engine');
   await page.getByRole('tab', {name: 'Dictionary'}).click();
