@@ -1,3 +1,10 @@
+# 2026-12-22 — Light default and theme picker
+
+- Light is now the default regardless of macOS appearance. Settings › General › Appearance (first group) offers Light, Dark, Match macOS. Stored in localStorage `superflow.theme`. New `web/theme.js`, `web/theme-boot.js` (pre-paint).
+- Native side: `"theme": "Light"` in tauri.conf.json, `core:window:allow-set-theme` capability for the title bar, recording panel pinned to darkAqua. Swift type-checks. The Tauri app was NOT rebuilt or run (no warm target, ~6 GB free): title bar and WKWebView rendering NOT VERIFIED.
+- Polish: warm wordmark, taller ASCII sea, aligned dashboard and Settings tabs, row hairlines, failed-row thumbnail fix, bluer Dark tint with stronger captions.
+- Proof: `tests/onboarding.mjs` (theme cases added) with shots in `.proof/theme/shots`. Mocked IPC, headless Chromium. Uncommitted on `agent/codex/glass-dictation`.
+
 # December 12 wrap-up
 
 Stopped broader replay at the user's request. No overall result, language remains auto. Daily scratch WAVs removed. Cohere and live app UI NOT VERIFIED. Native CI failed on Swift inference in the notch. Split the frame interval and blend into typed values without changing timing. See `.proof/codex-pass/{ci,final}`.

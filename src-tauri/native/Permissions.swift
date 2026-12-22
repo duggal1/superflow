@@ -339,26 +339,17 @@ public func watchPermissions(_ callback: PermissionCallback?, _ fast: Int32) -> 
 }
 
 // MARK: - Notch
-// One black shape that grows out of the hardware notch (or a pill at the top
-// of notchless screens). The panel frame never changes while shown; all motion
-// is drawn by a display-synced loop: spring for open/close, attack/release
-// smoothing for the measured level, a centre-out pixel trail for the wave.
-
-private struct Spring {
+// Keep the panel nonactivating. Only the material and its content resize.
+private struct Reveal {
     var value: CGFloat
-    var velocity: CGFloat = 0
     var target: CGFloat
     init(_ v: CGFloat) { value = v; target = v }
-    // Damping ratio 0.86: one barely visible overshoot, settles in ~300 ms.
-    mutating func step(_ dt: CGFloat, response: CGFloat = 0.30, damping: CGFloat = 0.86) {
-        let omega = 2 * CGFloat.pi / response
-        let force = -omega * omega * (value - target) - 2 * damping * omega * velocity
-        velocity += force * dt
-        value += velocity * dt
-        if abs(value - target) < 0.0005 && abs(velocity) < 0.002 { value = target; velocity = 0 }
+    mutating func step(_ dt: CGFloat) {
+        value += (target - value) * (1 - exp(-dt / 0.045))
+        if abs(value - target) < 0.001 { snap() }
     }
-    var settled: Bool { value == target && velocity == 0 }
-    mutating func snap() { value = target; velocity = 0 }
+    var settled: Bool { value == target }
+    mutating func snap() { value = target }
 }
 
 private let glyphRows: [String: [String]] = [
@@ -383,7 +374,8 @@ private final class NotchView: NSView {
     var onClosed: (() -> Void)?
 
     static let wing: CGFloat = 96
-    private var openness = Spring(0)
+    weak var material: NSVisualEffectView?
+    private var openness = Reveal(0)
     private var shown: CGFloat = 0
     private var trail = [CGFloat](repeating: 0, count: 7)
     private var shiftClock: CGFloat = 0
@@ -518,8 +510,15 @@ private final class NotchView: NSView {
         } else {
             shape.appendRoundedRect(rect, xRadius: radius, yRadius: radius)
         }
-        NSColor.black.withAlphaComponent(hasNotch ? 1 : min(1, open * 1.4)).setFill()
+        material?.frame = rect
+        material?.layer?.cornerRadius = radius
+        material?.layer?.maskedCorners = hasNotch ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        NSColor(srgbRed: 0.031, green: 0.071, blue: 0.306, alpha: 0.73).setFill()
         shape.fill()
+        NSColor.white.withAlphaComponent(0.36).setStroke()
+        shape.lineWidth = 1 / scale
+        shape.stroke()
 
         // Content fades in only once the shape has mostly opened.
         let alpha = max(0, min(1, (open - 0.55) / 0.35))
@@ -537,7 +536,7 @@ private final class NotchView: NSView {
                       color: NSColor(srgbRed: 0.58, green: 0.77, blue: 0.99, alpha: alpha), scale: scale)
             textX += 19
         }
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let font = NSFont.systemFont(ofSize: 11, weight: .regular)
         func drawLabel(_ text: String, _ a: CGFloat) {
             guard a > 0.01, !text.isEmpty else { return }
             let ink = phase == 4 ? NSColor(srgbRed: 0.97, green: 0.44, blue: 0.44, alpha: a)
@@ -549,7 +548,7 @@ private final class NotchView: NSView {
         drawLabel(previousLabel, alpha * (1 - labelFade))
         drawLabel(label, alpha * labelFade)
 
-        // Right wing: live pixel wave while recording, else the state glyph.
+        // Right wing: ASCII wave while recording, else the state glyph.
         if phase == 1 {
             drawWave(rightEdge: rightEdge, centerY: midY, alpha: alpha, scale: scale)
         } else if phase == 2 {
@@ -582,25 +581,19 @@ private final class NotchView: NSView {
     }
 
     private func drawWave(rightEdge: CGFloat, centerY: CGFloat, alpha: CGFloat, scale: CGFloat) {
-        let columns = trail.count * 2 + 1
-        let pixel: CGFloat = 2, pitch: CGFloat = 3
-        let maxHalf = max(1, min(4, Int((barHeight - 8) / (2 * pitch))))
-        let start = rightEdge - CGFloat(columns - 1) * pitch - pixel
-        func snap(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
-        for i in 0..<columns {
-            let distance = abs(i - columns / 2)
-            let value = distance == 0 ? shown : trail[distance - 1]
-            let taper = 0.45 + 0.55 * cos(CGFloat(distance) / CGFloat(columns / 2) * .pi / 2)
-            let half = min(maxHalf, max(0, Int((sqrt(value) * CGFloat(maxHalf) * 1.9 * taper).rounded())))
-            for y in -half...half {
-                let depth = half == 0 ? 0 : CGFloat(abs(y)) / CGFloat(half)
-                // Blue 650 ramp: quiet rows deep blue, loud tips light.
-                let rgb: (CGFloat, CGFloat, CGFloat) = half == 0 ? (0.12, 0.25, 0.62)
-                    : depth >= 1 ? (0.75, 0.86, 1.0) : depth >= 0.5 ? (0.38, 0.65, 0.98) : (0.15, 0.39, 0.92)
-                NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha).setFill()
-                NSRect(x: snap(start + CGFloat(i) * pitch), y: snap(centerY + CGFloat(y) * pitch - pixel / 2),
-                       width: pixel, height: pixel).fill()
-            }
+        let font = NSFont.monospacedSystemFont(ofSize: 6, weight: .regular)
+        let ink = NSColor.white.withAlphaComponent(alpha)
+        let ramp = Array(" .:-=+*#%@")
+        let levels = Array(trail.reversed()) + [shown] + trail
+        for row in -2...2 {
+            let distance = CGFloat(abs(row)) / 2.5
+            let line = String(levels.map { sample -> Character in
+                let amplitude = reduceMotion ? 0.5 : min(1, sqrt(sample) * 1.9)
+                if amplitude <= 0.1 || distance > amplitude { return row == 0 ? "." : " " }
+                return ramp[Int(((1 - distance / amplitude * 0.6) * 9).rounded())]
+            })
+            let point = NSPoint(x: rightEdge - 56, y: centerY + CGFloat(row) * 5 - 4)
+            (line as NSString).draw(at: point, withAttributes: [.font: font, .foregroundColor: ink])
         }
     }
 }
@@ -632,7 +625,19 @@ private func layoutNotch(on screen: NSScreen) {
         view.wantsLayer = true
         view.layerContentsRedrawPolicy = .onSetNeedsDisplay
         view.onClosed = { notch?.orderOut(nil); captureScreen = nil }
-        panel.contentView = view
+        let container = NSView(frame: view.frame)
+        let glass = NSVisualEffectView(frame: .zero)
+        glass.wantsLayer = true
+        glass.layer?.masksToBounds = true
+        // The panel is always dark, whichever theme the window uses.
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        view.material = glass
+        container.addSubview(glass)
+        container.addSubview(view)
+        panel.contentView = container
         notch = panel
         notchView = view
     }

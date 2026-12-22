@@ -15,10 +15,10 @@
         "height": 720,
         "minWidth": 540,
         "minHeight": 600,
-        "theme": "Dark",
         "decorations": true,
         "transparent": false,
-        "shadow": true
+        "shadow": true,
+        "theme": "Light"
       }
     ],
     "security": {

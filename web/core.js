@@ -1,3 +1,4 @@
+import {words} from './words.js';
 // Shared state, IPC and DOM helpers. The runtime snapshot from Rust is the only
 // source of truth for recording/engine state; nothing here invents values.
 import {pixelIcon} from './icons.js';
@@ -64,7 +65,14 @@ let toastTimer = 0, toastAnimation = null;
 export function toast(message, critical = false, glyph = critical ? 'attention' : 'complete') {
   clearTimeout(toastTimer);
   const node = $('toast');
-  node.replaceChildren(pixelIcon(glyph), document.createTextNode(message));
+  const copy=el('span')
+  node.replaceChildren(pixelIcon(glyph),copy)
+  words(copy,message)
+  const hide=()=>{node.hidden=true}
+  const resume=()=>{clearTimeout(toastTimer);if(!critical&&!node.matches(':hover,:focus-within'))toastTimer=setTimeout(hide,5000)}
+  node.onmouseenter=node.onfocusin=()=>clearTimeout(toastTimer)
+  node.onmouseleave=node.onfocusout=resume
+  if(critical)node.append(btn('Dismiss',hide))
   node.dataset.tone = critical ? 'critical' : 'normal';
   node.hidden = false;
   toastAnimation?.cancel();
@@ -74,7 +82,7 @@ export function toast(message, critical = false, glyph = critical ? 'attention' 
       {duration: 240, easing: 'cubic-bezier(.16,1,.3,1)'});
   }
   if (critical) void playSound('needs');
-  toastTimer = setTimeout(() => { node.hidden = true; }, critical ? 6000 : 3200);
+  resume();
 }
 
 export function statusText(view = S.view) {
