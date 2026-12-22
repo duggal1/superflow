@@ -2,7 +2,9 @@
 // Steps are built once on entry and patched in place on every update, so a
 // snapshot or permission change never rebuilds the step or shifts its layout.
 import {mountDownloadExperience} from './download.js';
-import {mountAscii} from './ascii.js';
+import './ascii.js';
+import './overlays.js';
+import {words} from './words.js';
 import {playSound, setSound, blockSound, unlockSound, setVolume} from './sound.js';
 import {meter} from './waveform.js';
 import {pixelIcon} from './icons.js';
@@ -15,14 +17,13 @@ const next = $('next'), back = $('back'), statusLine = $('status'), progress = $
 let step = 0, busy = false, shortcutPassed = false, shortcutArmed = false, practicePassed = false;
 let pendingPermission = null, watchKey = null, watchUntil = 0, watchTimer = 0, permissionNotice = '';
 let current = null;           // {node, sync, destroy}
-let identity = null;
 let hoverCue = 'classic';
 try { if (localStorage.getItem('superflow.hoverCue') === 'mech') hoverCue = 'mech'; } catch {}
 let lastHover = -Infinity;
 export const getHoverCue = () => hoverCue;
 export function setHoverCue(id) { hoverCue = id; try { localStorage.setItem('superflow.hoverCue', id); } catch {} }
 
-function say(message = '') { if (statusLine.textContent !== message) statusLine.textContent = message; }
+function say(message = '') { words(statusLine,message); }
 
 // ---------- permissions ----------
 const STATE_LABEL = {granted: 'Granted', restricted: 'Restricted', inconsistent: 'Check Settings', denied: 'Open Settings', notGranted: 'Open Settings', notDetermined: 'Allow', unknown: 'Check Settings'};
@@ -38,7 +39,7 @@ export function permissionRows() {
     const action = btn('', () => void request(key), 'permission-action');
     const badge = el('span', '', 'permission-badge');
     badge.append(pixelIcon('check'), document.createTextNode('Granted'));
-    badge.setAttribute('aria-hidden', 'true');
+    badge.setAttribute('aria-label',label+' granted');
     const slot = el('div', '', 'permission-slot');
     slot.append(action, badge);
     row.append(icon, copy, slot);
@@ -193,7 +194,7 @@ function handsFreeRow() {
     try { await call('set_hands_free', {enabled: value}); S.handsFree = value; sync(); }
     catch (e) { toast(formatError(e), true); }
     finally { toggle.disabled = !hasNative; }
-  }, 'pixel-switch');
+  }, 'switch');
   toggle.setAttribute('role', 'switch');
   toggle.append(el('span', '', 'pixel-switch-knob'));
   const sync = () => {
@@ -220,13 +221,13 @@ const STEPS = [
   () => {
     const node = el('div');
     const rows = permissionRows();
-    node.append(heading(1), sub('Three switches in macOS. Each row updates the moment you flip it.'), rows.node);
+    node.append(heading(1), sub('Allow access in macOS so Superflow can hear you, recognize the shortcut and paste your words.'), rows.node);
     return {node, sync: rows.sync, watch: true};
   },
   () => {
     const node = el('div');
     const mount = el('div', '', 'download-mount');
-    node.append(heading(2), sub('Two open models, run on your CPU. Nothing leaves this Mac.'), mount);
+    node.append(heading(2), sub('Three models run locally. Your audio stays on this Mac.'), mount);
     const download = mountDownloadExperience(mount);
     download.update(S.runtime);
     return {node, sync: () => download.update(S.runtime), destroy: () => download.destroy()};
@@ -254,7 +255,7 @@ const STEPS = [
     live.set(S.runtime.level);
     const output = el('div', '', 'practice-output');
     output.id = 'practice-output';
-    output.setAttribute('aria-live', 'polite');
+    output.ariaHidden='true';
     const placeholder = 'Your words appear here.';
     node.append(heading(4), sub('Press Start, say a sentence, then Stop.'), live.canvas, output);
     const sync = () => {
@@ -262,7 +263,8 @@ const STEPS = [
       const text = S.runtime.final_text || S.runtime.partial || '';
       output.dataset.empty = String(!text);
       const shown = text || placeholder;
-      if (output.textContent !== shown) output.textContent = shown;
+      words(output,shown);
+      if(S.runtime.final_text && $('spoken').textContent!==text) $('spoken').textContent=text;
       node.dataset.phase = S.runtime.phase;
     };
     sync();
@@ -391,8 +393,6 @@ function enterWorkspace() {
   S.view = 'workspace';
   current?.destroy?.();
   current = null;
-  identity?.destroy();
-  identity = null;
   document.querySelector('.shell').hidden = true;
   setPermissionWatch(false);
   openWorkspace({record, refreshPermissions, setPermissionWatch, permissionRows, handsFreeRow, getHoverCue, setHoverCue});
@@ -445,8 +445,6 @@ for (let i = 0; i < 6; i++) {
   dot.setAttribute('aria-label', NAMES[i]);
   progress.append(dot);
 }
-identity = mountAscii($('identity-ascii'), {quiet: [$('identity-copy')]});
-document.fonts?.ready.then(() => identity?.relayout());
 setSound(S.soundEnabled);
 show(0);
 if (hasNative) {

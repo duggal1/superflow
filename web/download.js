@@ -1,8 +1,7 @@
-// Models step: three model cards and one pixel progress bar, all driven by the
-// real `runtime` snapshot bytes. The drawn value follows the measured bytes with
-// a critically damped spring at display rate, but is clamped so it can never
-// run ahead of the bytes on disk and never moves backwards.
-import {pixelIcon} from './icons.js';
+import { pour, dither } from './pixels.js';
+import { palette } from './ascii.js';
+// Paint only confirmed bytes. The pour changes color between progress events.
+import { pixelIcon } from './icons.js';
 
 // Byte ranges mirror src-tauri/src/models.rs (cumulative `report` offsets).
 const MODELS = [
@@ -20,50 +19,34 @@ const make = (tag, className, text) => {
   return node;
 };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-export const formatMB = bytes => {
+export const formatMB = (bytes) => {
   const mb = bytes / 1e6;
   return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
 };
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-
-// Pixel bar: square cells on the device-pixel grid. Fractional progress lights
-// the leading column through an ordered dither, so the edge moves every frame
-// while every lit pixel stays a hard cell.
-export function pixelBar(canvas, {rows = 3, pitch = 4} = {}) {
-  const ctx = canvas.getContext('2d');
-  let w = 0, h = 0, dpr = 1;
+export function pixelBar(canvas) {
+  let bar,
+    amount = 0;
   function fit() {
-    dpr = Math.max(1, Math.round(devicePixelRatio || 1));
-    const box = canvas.getBoundingClientRect();
-    w = Math.max(1, Math.round(box.width * dpr));
-    h = Math.max(1, Math.round(box.height * dpr));
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    bar?.destroy();
+    const cols = Math.max(1, Math.floor(canvas.clientWidth / 2)),
+      rows = Math.max(1, Math.floor(canvas.clientHeight / 2));
+    bar = dither(
+      canvas,
+      pour(cols, () => amount),
+      { cols, rows, palette: palette().slice(1), fps: 16 },
+    );
   }
-  function draw(fraction, {live = false, now = 0, failed = false} = {}) {
-    if (!w) fit();
-    const step = pitch * dpr, cell = step - dpr;
-    const columns = Math.max(1, Math.floor((w + dpr) / step));
-    const y0 = Math.floor((h - (rows * step - dpr)) / 2);
-    const exact = clamp(fraction, 0, 1) * columns;
-    const full = Math.floor(exact), partial = exact - full;
-    const glint = live && full > 6 ? Math.floor((now / 22) % (full + 24)) - 12 : -99;
-    ctx.clearRect(0, 0, w, h);
-    for (let c = 0; c < columns; c++) {
-      const x = c * step;
-      for (let r = 0; r < rows; r++) {
-        let color = '#161616';
-        if (c < full) {
-          const head = full - c;
-          color = failed ? '#7f1d1d' : head === 1 && live ? '#93c5fd' : head === 2 && live ? '#60a5fa' : Math.abs(c - glint) < 2 ? '#3b82f6' : '#2563eb';
-        } else if (c === full && partial > BAYER[(r & 3) * 4 + (c & 3)] / 16) {
-          color = failed ? '#7f1d1d' : '#60a5fa';
-        }
-        ctx.fillStyle = color;
-        ctx.fillRect(x, y0 + r * step, cell, cell);
-      }
-    }
-  }
-  return {fit, draw};
+  return {
+    fit,
+    draw(fraction, { live, now } = {}) {
+      if (!bar) fit();
+      amount = fraction;
+      bar.show(live ? now / 1000 : 8);
+    },
+    destroy() {
+      bar?.destroy();
+    },
+  };
 }
 
 function logoTile(model) {
@@ -101,7 +84,7 @@ export function mountDownloadExperience(container) {
   const etaLabel = make('span', 'models-eta', '');
   readout.append(bytesLabel, rateLabel, etaLabel);
   const list = make('div', 'model-cards');
-  const cards = MODELS.map(model => {
+  const cards = MODELS.map((model) => {
     const card = make('div', 'model-card');
     card.dataset.model = model.key;
     const copy = make('div', 'model-copy');
@@ -113,16 +96,15 @@ export function mountDownloadExperience(container) {
     mini.setAttribute('aria-hidden', 'true');
     card.append(logoTile(model), copy, state, mini);
     list.append(card);
-    return {model, card, state, bar: pixelBar(mini, {rows: 1, pitch: 4})};
+    return { model, card, state, bar: pixelBar(mini) };
   });
   root.append(head, barCanvas, readout, list);
   container.replaceChildren(root);
-  const bar = pixelBar(barCanvas, {rows: 3, pitch: 4});
+  const bar = pixelBar(barCanvas);
 
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let measured = 0, total = TOTAL, shown = 0, velocity = 0, engine = 'missing', progress = [];
+  let total = TOTAL, shown = 0, engine = 'missing', progress = [];
   let frame = 0, last = 0, rate = 0, lastBytes = -1, lastAt = 0, firstAt = 0, ariaPercent = -1;
-  let initialised = false;
 
   function paint(now) {
     const fraction = total ? shown / total : 0;
@@ -133,24 +115,19 @@ export function mountDownloadExperience(container) {
       mini.draw(local, {failed: engine === 'failed' && local < 1});
     }
     const pct = engine === 'ready' ? 100 : Math.floor(fraction * 100);
-    percent.textContent = `${pct}%`;
-    if (pct !== ariaPercent) { ariaPercent = pct; barCanvas.setAttribute('aria-valuenow', String(pct)); }
+    if (pct !== ariaPercent) percent.textContent = `${pct}%`;
+    if (pct !== ariaPercent) {
+      ariaPercent = pct;
+      barCanvas.setAttribute('aria-valuenow', String(pct));
+    }
   }
   function tick(now) {
     frame = 0;
-    const dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
-    last = now;
-    if (motion.matches) shown = measured;
-    else {
-      // Critically damped spring (omega 11/s) toward the measured bytes.
-      const omega = 11;
-      velocity += (-omega * omega * (shown - measured) - 2 * omega * velocity) * dt;
-      const next = clamp(shown + velocity * dt, shown, measured);
-      if (next === measured || next === shown) velocity = 0;
-      shown = Math.abs(measured - next) < total * 1e-5 ? measured : next;
+    if (!last || now - last >= 60 || engine !== 'preparing' || motion.matches) {
+      paint(now);
+      last = now;
     }
-    paint(now);
-    if (shown !== measured || engine === 'preparing') frame = requestAnimationFrame(tick);
+    if (engine === 'preparing' && !motion.matches) frame = requestAnimationFrame(tick);
     else last = 0;
   }
   function schedule() {
@@ -162,12 +139,11 @@ export function mountDownloadExperience(container) {
     progress = snapshot.modelBytes || [];
     total = Number(snapshot.total) || TOTAL;
     const bytes = engine === 'ready' ? total : clamp(Number(snapshot.bytes) || 0, 0, total);
-    if (!initialised || engine === 'ready') {
-      // Already-installed models: show the finished state, never replay a fill.
-      if (engine === 'ready') shown = measured = total;
-      initialised = true;
+    if (bytes < shown) {
+      rate = firstAt = lastAt = last = 0;
+      lastBytes = -1;
     }
-    if (bytes >= measured) measured = bytes;
+    shown = bytes;
     // Throughput: exponential smoothing over real byte deltas (time constant ~1.5 s).
     const now = performance.now();
     if (engine === 'preparing' && lastBytes >= 0 && bytes > lastBytes && now > lastAt) {
@@ -176,17 +152,36 @@ export function mountDownloadExperience(container) {
       rate = rate ? rate + (sample - rate) * k : sample;
       if (!firstAt) firstAt = now;
     }
-    if (bytes !== lastBytes) { lastBytes = bytes; lastAt = now; }
+    if (bytes !== lastBytes) {
+      lastBytes = bytes;
+      lastAt = now;
+    }
 
     const ready = engine === 'ready';
     const failed = engine === 'failed';
     root.dataset.state = engine;
-    bytesLabel.textContent = ready ? `${formatMB(total)} verified on this Mac` : `${formatMB(bytes)} of ${formatMB(total)}`;
+    bytesLabel.textContent = ready
+      ? `${formatMB(total)} verified on this Mac`
+      : `${formatMB(bytes)} of ${formatMB(total)}`;
     const steady = firstAt && now - firstAt > 1200 && rate > 0;
-    rateLabel.textContent = ready || failed ? '' : steady ? `${(rate / 1e6).toFixed(rate >= 1e8 ? 0 : 1)} MB/s` : engine === 'preparing' ? 'Measuring speed' : '';
+    rateLabel.textContent =
+      ready || failed
+        ? ''
+        : steady
+          ? `${(rate / 1e6).toFixed(rate >= 1e8 ? 0 : 1)} MB/s`
+          : engine === 'preparing'
+            ? 'Measuring speed'
+            : '';
     const remaining = (total - bytes) / rate;
-    etaLabel.textContent = ready ? '' : failed ? (snapshot.error || 'Download stopped') : steady && Number.isFinite(remaining)
-      ? remaining < 60 ? `${Math.ceil(remaining)} s left` : `${Math.ceil(remaining / 60)} min left` : '';
+    etaLabel.textContent = ready
+      ? ''
+      : failed
+        ? snapshot.error || 'Download stopped'
+        : steady && Number.isFinite(remaining)
+          ? remaining < 60
+            ? `${Math.ceil(remaining)} s left`
+            : `${Math.ceil(remaining / 60)} min left`
+          : '';
 
     for (const [i, {model, card, state}] of cards.entries()) {
       const count = progress[i] || 0;
@@ -200,7 +195,11 @@ export function mountDownloadExperience(container) {
         text = count === model.size - 1 ? 'Verifying' : `${Math.floor(clamp(count / model.size, 0, 1) * 100)}%`;
       } else if (engine === 'missing') text = 'Not installed';
       if (state.textContent !== text) {
-        state.replaceChildren(...(status === 'done' ? [pixelIcon('check'), document.createTextNode(text)] : [document.createTextNode(text)]));
+        state.replaceChildren(
+          ...(status === 'done'
+            ? [pixelIcon('check'), document.createTextNode(text)]
+            : [document.createTextNode(text)]),
+        );
       }
     }
     schedule();
@@ -217,10 +216,14 @@ export function mountDownloadExperience(container) {
     update,
     destroy() {
       resize.disconnect();
+      bar.destroy();
+      for (const c of cards) c.bar.destroy();
       cancelAnimationFrame(frame);
       root.remove();
     },
     // Test hook: the value actually drawn this frame.
-    get shownBytes() { return shown; },
+    get shownBytes() {
+      return shown;
+    },
   };
 }

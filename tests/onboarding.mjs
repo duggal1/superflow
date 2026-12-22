@@ -129,7 +129,9 @@ const MOCK = () => {
     }
     return buf;
   }
+  T.titleBar = [];
   window.__TAURI__ = {
+    window: {getCurrentWindow: () => ({setTheme: async theme => { T.titleBar.push(theme); }})},
     event: {listen: async (name, handler) => { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name).add(handler); return () => handlers.get(name).delete(handler); }},
     core: {invoke: async (name, args = {}) => {
       T.calls.push([name, args]);
@@ -149,6 +151,8 @@ const MOCK = () => {
         case 'sound_volume': return T.volume;
         case 'set_sound_volume': T.volume = args.volume; return;
         case 'set_sound': T.sound = args.enabled; return;
+        case 'asr_language': return 'en';
+        case 'set_asr_language': return args.language;
         case 'hands_free': return T.handsFree;
         case 'set_hands_free': T.handsFree = args.enabled; return;
         case 'hotkey_state': return 'idle';
@@ -209,19 +213,20 @@ try {
     const classic = await page.evaluate(async () => { const {synth} = await import('./sound.js'); const ctx = new OfflineAudioContext(1, 720, 48000); const s = synth(ctx, 'classic').getChannelData(0); return {length: s.length, first: s[15], half: s[375], last: s.at(-1)}; });
     assert.equal(classic.length, 720);
     assert.ok(Math.abs(classic.first - .4 * (1 - 15 / 720)) < 1e-6 && Math.abs(classic.half - .4 * (1 - 375 / 720)) < 1e-6 && Math.abs(classic.last) < .001);
-    const icons = await page.evaluate(async () => { const {glyphs, pixelIcon} = await import('./icons.js'); return Object.entries(glyphs).map(([name, rows]) => ({name, valid: rows.length === 9 && rows.every(r => /^[01]{9}$/.test(r)), path: pixelIcon(name).querySelector('path').getAttribute('d')})); });
-    assert.ok(icons.every(i => i.valid && i.path.length > 0), 'every glyph is a 9x9 bitmap');
+    const icons = await page.evaluate(async () => { const {glyphs, pixelIcon} = await import('./icons.js'); return Object.entries(glyphs).map(([name, rows]) => ({name, valid: pixelIcon(name).getAttribute('viewBox') === '0 0 16 16' && rows.startsWith('M'), path: pixelIcon(name).querySelector('path').getAttribute('d')})); });
+    assert.ok(icons.every(i => i.valid && i.path.length > 0), 'every glyph is a custom 16px stroke icon');
     assert.equal(new Set(icons.map(i => i.path)).size, icons.length, 'glyphs are unique');
     // ASCII field: running, varied, integer-pixel sized.
     await page.waitForFunction(() => document.querySelector('#identity-ascii').dataset.running === 'true');
-    const field = await page.locator('#identity-ascii').evaluate(c => {
+    assert.match(await page.locator('#identity-ascii').textContent(), /[#%@]/);
+    const field = await page.locator('#sky').evaluate(c => {
       const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, colors = new Set();
       for (let i = 0; i < d.length; i += 4 * 7) colors.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]);
       const box = c.getBoundingClientRect();
       return {colors: colors.size, w: c.width, h: c.height, cssW: box.width, cssH: box.height, rendering: getComputedStyle(c).imageRendering};
     });
-    assert.ok(field.colors >= 6 && field.colors <= 16, 'ASCII uses a small fixed palette: ' + field.colors);
-    assert.ok(Number.isInteger(field.cssW) && Number.isInteger(field.cssH), 'ASCII canvas sits on whole CSS pixels');
+    assert.ok(field.colors === 5, 'Sky uses five stops: ' + field.colors);
+    assert.ok(Number.isInteger(field.cssW) && Number.isInteger(field.cssH), 'Sky canvas sits on whole CSS pixels');
     assert.equal(field.rendering, 'pixelated');
     timings.push({...frameStats(await page.evaluate(() => window.__frames(5000)), 'ASCII identity field (setup, DPR 2)'), canvas: `${field.w}x${field.h}`});
     // Pauses when hidden.
@@ -248,8 +253,7 @@ try {
     await page.getByRole('heading', {name: 'Speak. It types.'}).waitFor();
     await settle(page);
     assert.notEqual(await page.locator('#identity-ascii').getAttribute('data-running'), 'true', 'reduced motion: no ASCII loop');
-    const colors = await page.locator('#identity-ascii').evaluate(c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, s = new Set(); for (let i = 0; i < d.length; i += 28) s.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]); return s.size; });
-    assert.ok(colors >= 6, 'reduced motion still draws the field');
+    assert.match(await page.locator('#identity-ascii').textContent(), /[#%@]/, 'still ASCII frame');
     await shot(page, '00-welcome-reduced-motion');
     assert.deepEqual(errors, []);
     await page.close();
@@ -263,6 +267,9 @@ try {
   await page.goto(url);
   await page.getByRole('heading', {name: 'Speak. It types.'}).waitFor();
   await page.evaluate(() => document.fonts.ready);
+  // Light is the default even when macOS is dark.
+  await page.emulateMedia({colorScheme: 'dark'});
+  assert.equal(await page.locator('html').getAttribute('data-sky'), 'day', 'dark macOS does not override the Light default');
   await settle(page);
   await shot(page, '01-welcome');
 
@@ -366,6 +373,10 @@ try {
   await page.waitForTimeout(450);
   await stable('models downloading');
   await shot(page, '06-models-downloading');
+  await page.evaluate(() => window.__test.update({engine: 'failed', error: 'Network unavailable'}));
+  await page.getByRole('button', {name: 'Try again'}).waitFor();
+  await page.evaluate(() => window.__test.update({engine: 'preparing', bytes: 0, error: ''}));
+  await page.waitForFunction(() => document.querySelector('.models-bar').getAttribute('aria-valuenow') === '0');
   await page.evaluate(() => window.__test.update({engine: 'ready', bytes: 1193544668, total: 1193544668, model: ''}));
   await page.getByRole('button', {name: 'Continue'}).waitFor();
   await settle(page);
@@ -426,7 +437,7 @@ try {
 
   // Dashboard, empty.
   await page.getByRole('heading', {name: 'Dashboard'}).waitFor();
-  await page.getByText('No dictations yet. Hold').waitFor();
+  await page.getByText('Start your first dictation here').waitFor();
   assert.equal(await page.locator('#today-words').innerText(), '0');
   assert.equal(await page.locator('#all-time').innerText(), 'Nothing dictated yet');
   await settle(page);
@@ -461,6 +472,15 @@ try {
   assert.match(await page.locator('.sidebar-state').innerText(), /hands-free/);
   await page.waitForTimeout(600);
   await shot(page, '18-dashboard-hands-free');
+  const retained = await page.locator('#live-text .w').first().elementHandle();
+  await page.evaluate(() => window.__test.update({partial: 'Remind me to um water the plants'}));
+  await page.waitForFunction(() => document.querySelector('#live-text').textContent.includes('um water'));
+  await page.evaluate(() => window.__test.update({partial: 'Remind me to water the plants'}));
+  await page.waitForFunction(() => document.querySelector('#live-text').textContent === 'Remind me to water the plants');
+  assert.ok(await retained.evaluate(node => node.isConnected), 'unchanged words retain their nodes');
+  await page.evaluate(() => window.__test.update({partial: 'dictation '.repeat(1000)}));
+  await page.waitForFunction(() => document.querySelector('#live-text').textContent.length === 10000);
+  assert.ok(await page.locator('#live-text .w').count() <= 40, 'bounded animated words');
   await page.evaluate(() => { const T = window.__test; T.speak(false); T.emit('hotkey', {state: 'idle', down: false}); T.update({phase: 'complete', level: 0, partial: '', final_text: 'Remind me to water the plants.', insertion: 'confirmed'}); });
 
   await page.evaluate(() => {
@@ -512,16 +532,16 @@ try {
   await page.keyboard.press('Enter');
   const second = await page.evaluate(() => window.__test.rows[1]);
   await page.locator(`.entry[data-id="${second.id}"] .audio-preview[data-state=idle]`).waitFor();
-  const range = page.locator(`.entry[data-id="${second.id}"] input[type=range]`);
+  const range = page.locator(`.entry[data-id="${second.id}"] [role=slider]`);
   await range.focus();
   for (let i = 0; i < 300; i++) await range.press('ArrowRight');
-  assert.equal(await range.inputValue(), '300', 'keyboard scrubbing');
+  assert.equal(await range.getAttribute('aria-valuenow'), '300', 'keyboard scrubbing');
   await page.locator(`.entry[data-id="${second.id}"]`).getByRole('button', {name: 'Play recording'}).click();
   await page.waitForFunction(id => document.querySelector(`.entry[data-id="${id}"] .audio-preview`).dataset.state === 'playing', second.id);
   await page.waitForTimeout(700);
   await shot(page, '23-history-expanded-playing');
   await page.locator(`.entry[data-id="${second.id}"]`).getByRole('button', {name: 'Pause recording'}).click();
-  assert.ok(Number(await range.inputValue()) > 300, 'playback continued from the scrub position');
+  assert.ok(Number(await range.getAttribute('aria-valuenow')) > 300, 'playback continued from the scrub position');
   await page.locator(`.entry[data-id="${second.id}"]`).getByRole('button', {name: 'Show original'}).click();
   assert.equal(await page.locator(`.entry[data-id="${second.id}"] .transcript`).innerText(), second.raw_text);
   await page.locator(`.entry[data-id="${second.id}"] .history-row`).focus();
@@ -557,16 +577,56 @@ try {
   assert.equal(await page.getByRole('switch', {name: 'Hands-free dictation'}).getAttribute('aria-checked'), 'true');
   await settle(page);
   await shot(page, '25-settings-general');
+  // Theme: first group, keyboard operable, persisted, told to the title bar, repainted at once.
+  assert.equal(await page.locator('.settings-group h2').first().innerText(), 'Appearance');
+  const themes = page.getByRole('radiogroup', {name: 'Theme'});
+  const sky = () => page.locator('html').getAttribute('data-sky');
+  const zenith = () => page.locator('#sky').evaluate(c => [...c.getContext('2d').getImageData(0, 0, 1, 1).data].slice(0, 3));
+  assert.equal(await themes.getByRole('radio', {name: 'Light', exact: true}).getAttribute('aria-checked'), 'true');
+  const dayZenith = await zenith();
+  await themes.getByRole('radio', {name: 'Light', exact: true}).focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await sky(), 'night');
+  assert.ok(await themes.getByRole('radio', {name: 'Dark', exact: true}).evaluate(e => document.activeElement === e && e.getAttribute('aria-checked') === 'true'));
+  assert.notDeepEqual(await zenith(), dayZenith, 'the sky repaints with the theme');
+  assert.equal(await page.evaluate(() => localStorage.getItem('superflow.theme')), 'dark');
+  assert.equal(await page.evaluate(() => window.__test.titleBar.at(-1)), 'dark');
+  await settle(page);
+  await shot(page, '25b-settings-dark');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.evaluate(() => window.__test.titleBar.at(-1)), null, 'Match macOS hands the title bar back');
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.waitForFunction(() => document.documentElement.dataset.sky === 'day');
+  await page.emulateMedia({colorScheme: 'dark'});
+  await page.waitForFunction(() => document.documentElement.dataset.sky === 'night');
+  // A saved theme is in place before the app modules run.
+  {
+    const saved = await browser.newPage();
+    await saved.addInitScript(MOCK);
+    await saved.addInitScript(() => localStorage.setItem('superflow.theme', 'dark'));
+    await saved.route('**/onboarding.js', r => r.abort());
+    await saved.goto(url);
+    assert.equal(await saved.locator('html').getAttribute('data-sky'), 'night', 'no flash of Light');
+    await saved.close();
+  }
+  await page.evaluate(() => localStorage.setItem('superflow.theme', 'system'));
   await page.locator('#page').evaluate(p => p.scrollTo(0, p.scrollHeight));
   await settle(page);
   await shot(page, '26-settings-general-sound');
   assert.equal(await page.getByRole('button', {name: /Preview .* sound/}).count(), 5);
-  await page.getByRole('button', {name: /Hover sound:/}).click();
+  const picker = page.getByRole('combobox', {name: /Hover sound:/});
+  await picker.press('ArrowDown');
+  await page.locator('.frost').waitFor();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Escape');
+  assert.ok(await picker.evaluate(node => document.activeElement === node), 'Esc restores the trigger');
+  await page.locator('.frost').waitFor({state: 'detached'});
+  await picker.click();
   await page.getByRole('option', {name: 'Mechanical', exact: true}).click();
   assert.equal(await page.evaluate(() => localStorage.getItem('superflow.hoverCue')), 'mech');
   const volume = page.getByRole('slider', {name: 'Interface volume'});
   await volume.focus(); await volume.press('Home'); await volume.press('ArrowRight');
-  assert.equal(await volume.inputValue(), '1');
+  assert.equal(await volume.getAttribute('aria-valuenow'), '1');
   await page.getByRole('tab', {name: 'Engine'}).click();
   await page.getByText('Installed and verified').waitFor();
   await settle(page);
@@ -588,10 +648,35 @@ try {
 
   // Narrow: no horizontal overflow.
   await page.setViewportSize({width: 600, height: 760});
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.getByRole('button',{name:'Menu',exact:true}).click();
   await page.getByRole('button', {name: 'Dashboard', exact: true}).click();
   await settle(page);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'narrow workspace does not overflow');
   await shot(page, '29-dashboard-narrow');
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({width, height: 844});
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({colorScheme});
+      await settle(page);
+      const layout = await page.evaluate(() => {
+        const sheets = [...document.querySelectorAll('.glass')].filter(e => e.offsetWidth);
+        const text = [...document.querySelectorAll('body *')].filter(e => e.offsetWidth && [...e.childNodes].some(c => c.nodeType === 3 && c.data.trim()));
+        return {
+          weights: [...new Set(text.map(e => getComputedStyle(e).fontWeight))].sort(),
+          nested: sheets.some(e => e.querySelector('.glass')),
+          count: sheets.length,
+          overflow: document.body.scrollWidth - innerWidth,
+          scheme: getComputedStyle(document.documentElement).colorScheme,
+        };
+      });
+      assert.equal(layout.scheme, colorScheme);
+      assert.equal(layout.nested, false);
+      assert.ok(layout.count > 0 && layout.count <= 8);
+      assert.deepEqual(layout.weights, ['400', '450']);
+      assert.equal(layout.overflow, 0);
+    }
+  }
   assert.equal(await page.locator('html').evaluate(e => getComputedStyle(e).colorScheme), 'dark');
   assert.deepEqual(errors, []);
   await page.close();

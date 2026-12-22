@@ -1,0 +1,320 @@
+*,
+::before,
+::after {
+  box-sizing: border-box;
+  min-width: 0;
+}
+:where(button, input, textarea, dialog, [popover]) {
+  all: unset;
+  box-sizing: border-box;
+}
+:where(textarea) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[hidden],
+dialog:not([open]),
+[popover]:not(:popover-open) {
+  display: none !important;
+}
+input:-webkit-autofill {
+  -webkit-text-fill-color: var(--ink);
+  transition: background-color 99999s;
+}
+* {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+:root,
+[data-sky='day'] {
+  /* scene: the only place hue lives. Five stops, zenith to horizon light. --spark is the one hot pixel colour for marks. */
+  --s0: #1440d8;
+  --s1: #3b78ff;
+  --s2: #86bdff;
+  --s3: #ffd9bd;
+  --s4: #ff8a4c;
+  --spark: #c2410c;
+  /* ink */
+  --ink: #07112e;
+  --ink-2: rgb(7 17 46 / 0.86);
+  --ink-3: rgb(7 17 46 / 0.78);
+  --ink-off: rgb(7 17 46 / 0.38);
+  --on-ink: #ffffff;
+  /* glass */
+  --tint: rgb(255 255 255 / 0.5); /* sheets: anything you read on */
+  --tint-thin: rgb(255 255 255 / 0.46); /* lenses: dock, round buttons */
+  --tint-dense: rgb(255 255 255 / 0.7); /* menus, dialogs, toasts */
+  --pane: rgb(255 255 255 / 0.3);
+  --pane-2: rgb(255 255 255 / 0.52);
+  --badge: rgb(255 255 255 / 0.58);
+  --well: rgb(7 17 46 / 0.08);
+  --rim: rgb(255 255 255 / 0.95);
+  --rim-2: rgb(255 255 255 / 0.3);
+  --hair: rgb(255 255 255 / 0.42);
+  --cast: 0 1px 2px rgb(8 24 90 / 0.1), 0 24px 60px -18px rgb(8 24 90 / 0.38);
+  --veil: rgb(214 230 255 / 0.22);
+  /* state */
+  --ok: #075b32;
+  --warn: #6e3c00;
+  --bad: #9c1409;
+
+  --r-key: 7px;
+  --r-row: 14px;
+  --r-pane: 18px;
+  --r-sheet: 28px;
+  --r-pill: 999px;
+  --out: cubic-bezier(0.22, 1, 0.36, 1);
+  --sans: 'Instrument Sans Variable', 'Instrument Sans', 'Inter Variable', Inter, system-ui, sans-serif;
+  --mono: 'Geist Mono Variable', 'Geist Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+}
+[data-sky='night'] {
+  --s0: #060d36;
+  --s1: #1230b4;
+  --s2: #3f7dff;
+  --s3: #93c2ff;
+  --s4: #deecff;
+  --spark: #ff9d70;
+  --ink: #ffffff;
+  --ink-2: rgb(255 255 255 / 0.9);
+  --ink-3: rgb(255 255 255 / 0.82);
+  --ink-off: rgb(255 255 255 / 0.38);
+  --on-ink: #07112e;
+  --tint: rgb(8 18 78 / 0.6);
+  --tint-thin: rgb(8 18 78 / 0.46);
+  --tint-dense: rgb(8 14 48 / 0.7);
+  --pane: rgb(255 255 255 / 0.07);
+  --pane-2: rgb(255 255 255 / 0.15);
+  --badge: rgb(4 9 44 / 0.5);
+  --well: rgb(0 0 0 / 0.24);
+  --rim: rgb(255 255 255 / 0.55);
+  --rim-2: rgb(255 255 255 / 0.1);
+  --hair: rgb(255 255 255 / 0.13);
+  --cast: 0 1px 2px rgb(0 0 0 / 0.3), 0 28px 70px -18px rgb(0 0 10 / 0.7);
+  --veil: rgb(5 10 40 / 0.3);
+  --ok: #8df5b8;
+  --warn: #ffd08a;
+  --bad: #ffb3aa;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
+  font-synthesis: none;
+}
+.t-display {
+  font: 450 clamp(40px, 6vw, 72px)/1 var(--sans);
+  letter-spacing: -0.055em;
+  text-wrap: balance;
+}
+.t-title {
+  font: 450 28px/1.12 var(--sans);
+  letter-spacing: -0.042em;
+}
+.t-speech {
+  font: 450 clamp(24px, 2.6vw, 34px)/1.28 var(--sans);
+  letter-spacing: -0.038em;
+}
+.t-label {
+  font: 450 14px/1.4 var(--sans);
+  letter-spacing: -0.018em;
+  color: var(--ink);
+}
+.t-desc {
+  font: 400 14px/1.45 var(--sans);
+  letter-spacing: -0.014em;
+  color: var(--ink-2);
+}
+.t-meta {
+  font: 400 12.5px/1.35 var(--sans);
+  letter-spacing: -0.008em;
+  color: var(--ink-3);
+}
+
+.glass {
+  --fill: var(--tint);
+  --frost: 34px;
+  --lx: 24%;
+  --ly: 0%;
+  background: radial-gradient(120% 80% at var(--lx) -30%, var(--rim-2), transparent 70%), var(--fill);
+  -webkit-backdrop-filter: blur(var(--frost)) saturate(1.7);
+  backdrop-filter: blur(var(--frost)) saturate(1.7);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--cast);
+  color: var(--ink);
+}
+:where(.glass) {
+  position: relative;
+}
+.glass::after {
+  /* the wet rim: light in at the top, out at the bottom */
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(220px 120px at var(--lx) var(--ly), var(--rim), transparent),
+    linear-gradient(168deg, var(--rim), var(--rim-2) 34%, transparent 58%, var(--rim-2) 78%, var(--rim));
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+.glass-lens {
+  --fill: var(--tint-thin);
+  --frost: 7px;
+}
+.glass-dense {
+  --fill: var(--tint-dense);
+  --frost: 48px;
+}
+.pane {
+  background: var(--pane);
+  border-radius: var(--r-pane);
+  box-shadow:
+    inset 0 0 0 1px var(--hair),
+    inset 0 1px 0 var(--rim-2);
+}
+.frost {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: var(--veil);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .glass {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: color-mix(in srgb, var(--on-ink) 94%, var(--s1));
+  }
+}
+
+.ascii {
+  margin: 0;
+  font: 400 11px/1 var(--mono);
+  letter-spacing: 0;
+  white-space: pre;
+  font-variant-ligatures: none;
+  user-select: none;
+  overflow: hidden;
+}
+canvas.dither {
+  display: block;
+  image-rendering: pixelated;
+}
+.w {
+  display: inline-block;
+  will-change: auto;
+}
+
+.btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  isolation: isolate;
+  font: 450 14px/1 var(--sans);
+  letter-spacing: -0.018em;
+  color: var(--ink);
+  background: var(--pane);
+  box-shadow:
+    inset 0 0 0 1px var(--hair),
+    inset 0 1px 0 var(--rim-2);
+  transition:
+    background 160ms,
+    transform 100ms var(--out);
+}
+.btn:hover {
+  background: var(--pane-2);
+}
+.btn:active {
+  transform: scale(0.97);
+}
+.btn[disabled] {
+  color: var(--ink-off);
+  pointer-events: none;
+}
+.btn-icon {
+  width: 36px;
+  padding: 0;
+  flex: none;
+}
+.btn-ink {
+  color: var(--on-ink);
+  background: var(--ink);
+  box-shadow: 0 10px 24px -10px rgb(7 17 46 / 0.6);
+}
+.btn-ink:hover {
+  background: var(--ink);
+}
+.btn-ink canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  opacity: 0;
+  transition: opacity 260ms var(--out);
+} /* dither wash, hover only */
+.btn-ink:hover canvas,
+.btn-ink:focus-visible canvas {
+  opacity: 1;
+}
+
+.switch {
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  transition: background 180ms;
+  flex: none;
+}
+.switch::before {
+  content: '';
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(7 17 46 / 0.35);
+  transition:
+    transform 260ms var(--out),
+    background 180ms;
+}
+.switch[aria-checked='true'] {
+  background: var(--ink);
+}
+.switch[aria-checked='true']::before {
+  transform: translateX(18px);
+  background: var(--on-ink);
+}
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+::selection {
+  background: var(--ink);
+  color: var(--on-ink);
+}

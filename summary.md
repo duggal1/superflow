@@ -1,3 +1,19 @@
+# 2026-12-22 — Accuracy pass, paused by the user part-way
+
+- Models on this Mac: English Nemotron Speech Streaming 0.6B (560 ms native cache streaming, INT8), Silero v5, OpenWhispr 0.8B editor on Metal, in `models/nemotron-en-v1`. OpenWhispr is AGPL-3.0, see MODEL-LICENSES.md before distributing.
+- New `src-tauri/src/faithful.rs`: aligns the edit with the recognized words, restores dropped content, removes invented content. Called through `normalization::accept_edit`. Before, the guard let the editor delete whole sentences.
+- `vocab.json`: removed about 260 entries that swallowed or changed words ("docker container" to "Docker", "csharp" to "C++"). "Postgres", "Tailwind", "Opus 5" stay as spoken.
+- Lab replay on 55 English clips against Willow's text (another model's output, NOT ground truth), raw audio, editor through llama-server: raw 25.3%, editor alone 21.2%, reconciled 19.4% disagreement, 0 of 55 rejected. Measured before the last reconciler and vocabulary tweaks. The full app pipeline was NOT rerun.
+- Recognition: conditioner on/off about equal (17 clips), beam search no gain (17 clips).
+- NOT proven: better than Willow. Next: score both Willow and Superflow against an independent local Whisper large-v3-turbo, try the 1120 ms Nemotron export, run all 110 clips through `willow_bench`, then latency. Dashboard work not started in this pass.
+
+# 2026-12-22 — Light default and theme picker
+
+- Light is now the default regardless of macOS appearance. Settings › General › Appearance (first group) offers Light, Dark, Match macOS. Stored in localStorage `superflow.theme`. New `web/theme.js`, `web/theme-boot.js` (pre-paint).
+- Native side: `"theme": "Light"` in tauri.conf.json, `core:window:allow-set-theme` capability for the title bar, recording panel pinned to darkAqua. Swift type-checks. The Tauri app was NOT rebuilt or run (no warm target, ~6 GB free): title bar and WKWebView rendering NOT VERIFIED.
+- Polish: warm wordmark, taller ASCII sea, aligned dashboard and Settings tabs, row hairlines, failed-row thumbnail fix, bluer Dark tint with stronger captions.
+- Proof: `tests/onboarding.mjs` (theme cases added) with shots in `.proof/theme/shots`. Mocked IPC, headless Chromium. Uncommitted on `agent/codex/glass-dictation`.
+
 # December 12 wrap-up
 
 Stopped broader replay at the user's request. No overall result, language remains auto. Daily scratch WAVs removed. Cohere and live app UI NOT VERIFIED. Native CI failed on Swift inference in the notch. Split the frame interval and blend into typed values without changing timing. See `.proof/codex-pass/{ci,final}`.
