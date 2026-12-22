@@ -212,7 +212,7 @@ const STEPS = [
     const node = el('div');
     const list = el('ul', '', 'benefits');
     list.append(line('hold', 'Hold ⌃ ⌥ Space in any app, speak, release.'),
-      line('mark', 'Cleaned up by S1 Mini, right on this Mac.'),
+      line('mark', 'Cleaned up by OpenWhispr, right on this Mac.'),
       line('History', 'Every dictation saved, searchable, offline.'));
     node.append(heading(0), sub('Private dictation, processed on this Mac.'), list);
     return {node};

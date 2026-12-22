@@ -643,7 +643,14 @@ function renderSettings(main) {
     const shortcut = el('div', '', 'setting-row');
     shortcut.append(el('span', 'Shortcut', 'setting-name'), keycaps());
     const languageRow = el('div', '', 'setting-row');
-    const languagePicker = picker({label: 'Dictation language', value: S.asrLanguage, options: [{id: 'en', label: 'English'}, {id: 'auto', label: 'Auto-detect'}, {id: 'hi', label: 'Hindi'}, {id: 'hinglish', label: 'Hinglish'}], onChange: async id => { try { S.asrLanguage = await call('set_asr_language', {language: id}); } catch (e) { toast(formatError(e), true); } }});
+    const options = [{id: 'en', label: 'English'}];
+    if (S.runtime.multilingual || S.asrLanguage !== 'en') {
+      options.push({id: 'auto', label: 'Auto-detect'}, {id: 'hi', label: 'Hindi'}, {id: 'hinglish', label: 'Hinglish'});
+    }
+    const languagePicker = picker({label: 'Dictation language', value: S.asrLanguage, options, onChange: async id => {
+      try { S.asrLanguage = await call('set_asr_language', {language: id}); }
+      catch (e) { toast(formatError(e), true); }
+    }});
     languageRow.append(el('span', 'Dictation language', 'setting-name'), languagePicker);
     languageSync = () => { /* picker reflects S.asrLanguage at render; boot load precedes Settings */ };
     main.append(group('Dictation', shortcut, hands.node, languageRow));
@@ -756,7 +763,7 @@ function soundGroup() {
 function syncEngine() {
   const label = $('settings-engine'), prepare = $('settings-prepare');
   const s = S.runtime;
-  if (label) label.textContent = s.engine === 'ready' ? 'Installed and verified' : s.engine === 'preparing' ? `${s.model || 'Preparing'}${s.total ? ` · ${Math.floor(s.bytes / s.total * 100)}%` : ''}` : s.engine === 'failed' ? (s.error || 'Install failed') : 'Not installed';
+  if (label) label.textContent = s.engine === 'ready' ? (S.asrLanguage === 'en' ? 'Nemotron Speech · Silero v5 · OpenWhispr' : 'Nemotron 3.5 · Silero v5 · No English editing') : s.engine === 'preparing' ? `${s.model || 'Preparing'}${s.total ? ` · ${Math.floor(s.bytes / s.total * 100)}%` : ''}` : s.engine === 'failed' ? (s.error || 'Install failed') : 'Not installed';
   if (prepare) prepare.hidden = ['ready', 'preparing'].includes(s.engine);
 }
 async function loadDictionary() {

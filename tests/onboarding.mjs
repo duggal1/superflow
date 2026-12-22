@@ -60,7 +60,7 @@ const MOCK = () => {
     setup: false, shortcut: false, practice: false, handsFree: false, sound: true, volume: 100,
     requestLatency: {}, hangPermission: null, failPermission: null,
     get snapshot() { return snapshot; }};
-  const TOTAL = 475274007 + 484219808 + 1807522;
+  const TOTAL = 661919416 + 529297728 + 2327524;
   let download = 0;
   T.startDownload = () => {
     clearInterval(download);
@@ -71,8 +71,8 @@ const MOCK = () => {
       const rate = (92 + 40 * Math.sin(step / 7) + 18 * Math.sin(step * 1.7)) * 1e6;   // 34-150 MB/s, uneven
       bytes = Math.min(TOTAL, bytes + rate * 0.1);
       T.measured = bytes;
-      const model = bytes < 475274007 ? 'Nemotron' : bytes < 475274007 + 484219808 ? 'S1-mini by Superwhisper' : 'Silero VAD';
-      update({engine: 'preparing', model, bytes: Math.round(bytes), total: TOTAL});
+      const modelBytes = [661919416, 529297728, 2327524].map(size => Math.floor(size * bytes / TOTAL));
+      update({engine: 'preparing', modelBytes, bytes: Math.round(bytes), total: TOTAL});
       if (bytes >= TOTAL) { clearInterval(download); setTimeout(() => update({engine: 'ready', model: '', bytes: TOTAL, total: TOTAL}), 300); }
     }, 100);
   };
@@ -351,7 +351,7 @@ try {
     const f = now => {
       stamps.push(now);
       const shown = Number(bar.getAttribute('aria-valuenow') || 0);
-      const measured = Math.floor(window.__test.measured / (475274007 + 484219808 + 1807522) * 100);
+      const measured = Math.floor(window.__test.measured / (661919416 + 529297728 + 2327524) * 100);
       if (shown > measured) ahead++;
       if (shown < last) backwards++;
       last = shown; samples++;
@@ -366,7 +366,7 @@ try {
   await page.waitForTimeout(450);
   await stable('models downloading');
   await shot(page, '06-models-downloading');
-  await page.evaluate(() => window.__test.update({engine: 'ready', bytes: 961301337, total: 961301337, model: ''}));
+  await page.evaluate(() => window.__test.update({engine: 'ready', bytes: 1193544668, total: 1193544668, model: ''}));
   await page.getByRole('button', {name: 'Continue'}).waitFor();
   await settle(page);
   await shot(page, '07-models-ready');
@@ -601,7 +601,7 @@ try {
     const ready = await browser.newPage({viewport: {width: 1180, height: 760}, deviceScaleFactor: 2});
     const readyErrors = track(ready);
     await ready.addInitScript(MOCK);
-    await ready.addInitScript(() => { window.__test.update({engine: 'ready', bytes: 961301337, total: 961301337}); Object.assign(window.__test.permissions, {microphone: 'granted', accessibility: 'granted', inputMonitoring: 'granted'}); });
+    await ready.addInitScript(() => { window.__test.update({engine: 'ready', bytes: 1193544668, total: 1193544668}); Object.assign(window.__test.permissions, {microphone: 'granted', accessibility: 'granted', inputMonitoring: 'granted'}); });
     await ready.goto(url);
     await ready.getByRole('button', {name: 'Get started'}).click();
     await ready.getByRole('button', {name: 'Continue'}).click();

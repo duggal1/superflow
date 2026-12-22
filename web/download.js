@@ -6,13 +6,12 @@ import {pixelIcon} from './icons.js';
 
 // Byte ranges mirror src-tauri/src/models.rs (cumulative `report` offsets).
 const MODELS = [
-  {key: 'nemotron', name: 'Nemotron 3.5', by: 'NVIDIA', role: 'Speech recognition', size: 475_274_007, logo: './assets/brand/nvidia-px.png'},
-  {key: 's1', name: 'S1 Mini', by: 'Superwhisper', role: 'Transcript cleanup', size: 484_219_808, logo: './assets/brand/s1-mini-px.png'},
-  {key: 'silero', name: 'Silero VAD', by: 'Silero', role: 'Voice activity', size: 1_807_522, logo: null},
+  {key: 'nemotron', name: 'Nemotron Speech', by: 'NVIDIA', role: 'Speech recognition', size: 661_919_416, logo: './assets/brand/nvidia-px.png'},
+  {key: 'edit', name: 'Text Edit 0.8B', by: 'OpenWhispr', role: 'Transcript cleanup', size: 529_297_728, logo: './assets/brand/text-edit.svg'},
+  {key: 'silero', name: 'Silero VAD v5', by: 'Silero', role: 'Voice activity', size: 2_327_524, logo: null},
 ];
 const TOTAL = MODELS.reduce((sum, m) => sum + m.size, 0);
-let offset = 0;
-for (const model of MODELS) { model.start = offset; offset += model.size; }
+
 
 const make = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -121,7 +120,7 @@ export function mountDownloadExperience(container) {
   const bar = pixelBar(barCanvas, {rows: 3, pitch: 4});
 
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let measured = 0, total = TOTAL, shown = 0, velocity = 0, engine = 'missing', label = '';
+  let measured = 0, total = TOTAL, shown = 0, velocity = 0, engine = 'missing', progress = [];
   let frame = 0, last = 0, rate = 0, lastBytes = -1, lastAt = 0, firstAt = 0, ariaPercent = -1;
   let initialised = false;
 
@@ -129,9 +128,9 @@ export function mountDownloadExperience(container) {
     const fraction = total ? shown / total : 0;
     const live = engine === 'preparing' && !motion.matches;
     bar.draw(engine === 'ready' ? 1 : fraction, {live, now, failed: engine === 'failed'});
-    for (const {model, bar: mini} of cards) {
-      const local = engine === 'ready' ? 1 : clamp((shown - model.start) / model.size, 0, 1);
-      mini.draw(local, {failed: engine === 'failed' && local < 1 && shown >= model.start});
+    for (const [i, {model, bar: mini}] of cards.entries()) {
+      const local = engine === 'ready' ? 1 : clamp((progress[i] || 0) / model.size, 0, 1);
+      mini.draw(local, {failed: engine === 'failed' && local < 1});
     }
     const pct = engine === 'ready' ? 100 : Math.floor(fraction * 100);
     percent.textContent = `${pct}%`;
@@ -160,7 +159,7 @@ export function mountDownloadExperience(container) {
 
   function update(snapshot) {
     engine = snapshot.engine;
-    label = snapshot.model || '';
+    progress = snapshot.modelBytes || [];
     total = Number(snapshot.total) || TOTAL;
     const bytes = engine === 'ready' ? total : clamp(Number(snapshot.bytes) || 0, 0, total);
     if (!initialised || engine === 'ready') {
@@ -189,19 +188,16 @@ export function mountDownloadExperience(container) {
     etaLabel.textContent = ready ? '' : failed ? (snapshot.error || 'Download stopped') : steady && Number.isFinite(remaining)
       ? remaining < 60 ? `${Math.ceil(remaining)} s left` : `${Math.ceil(remaining / 60)} min left` : '';
 
-    const lower = label.toLowerCase();
-    for (const {model, card, state} of cards) {
-      const done = ready || bytes >= model.start + model.size && !(model.key === 'nemotron' && lower.includes('unpacking'));
-      const active = !ready && !done && bytes >= model.start && engine === 'preparing';
-      const status = done ? 'done' : failed && bytes >= model.start ? 'failed' : active ? 'active' : 'waiting';
+    for (const [i, {model, card, state}] of cards.entries()) {
+      const count = progress[i] || 0;
+      const done = ready || count === model.size;
+      const status = done ? 'done' : failed ? 'failed' : engine === 'preparing' ? 'active' : 'waiting';
       if (card.dataset.state !== status) card.dataset.state = status;
       let text = 'Waiting';
       if (status === 'done') text = 'Verified';
       else if (status === 'failed') text = 'Stopped';
       else if (status === 'active') {
-        if (lower.includes('unpacking')) text = 'Unpacking';
-        else if (lower.includes('verifying')) text = 'Verifying';
-        else text = `${Math.floor(clamp((bytes - model.start) / model.size, 0, 1) * 100)}%`;
+        text = count === model.size - 1 ? 'Verifying' : `${Math.floor(clamp(count / model.size, 0, 1) * 100)}%`;
       } else if (engine === 'missing') text = 'Not installed';
       if (state.textContent !== text) {
         state.replaceChildren(...(status === 'done' ? [pixelIcon('check'), document.createTextNode(text)] : [document.createTextNode(text)]));
